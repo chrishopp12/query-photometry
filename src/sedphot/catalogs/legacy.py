@@ -38,6 +38,8 @@ Notes:
     Negative Tractor fluxes are legitimate non-detections and are preserved.
     A position outside the release footprint exhausts the radius expansion
     and reports no_match with a hint to try the other release.
+    When every Data Lab route fails, query() reports an error instead: an
+    outage says nothing about whether the catalog holds the source.
 """
 from __future__ import annotations
 
@@ -49,7 +51,7 @@ import astropy.units as u
 from astropy.coordinates import SkyCoord, match_coordinates_sky
 
 from ..datalab import run_query
-from ..results import STATUS_NO_MATCH, STATUS_OK, ProviderResult
+from ..results import STATUS_ERROR, STATUS_NO_MATCH, STATUS_OK, ProviderResult
 from ..retry import with_expanding_radius
 from ..schema import make_row
 from ..units import (NANOMAGGY_TO_UJY, flux_err_to_mag_err, nanomaggy_to_ujy,
@@ -87,8 +89,8 @@ def _columns(band: str) -> tuple[str, str, str]:
 # Query
 # ------------------------------------
 def _query_once(coord: SkyCoord, radius_arcsec: float, *, dr: str, holder: dict) -> list[dict]:
-    """One cone query; closest source; one row per band. [] on no result
-    or service failure."""
+    """One cone query; closest source; one row per band. [] when nothing is
+    within the radius; raises when every Data Lab route fails."""
     table = LEGACY_TABLES[dr]
     bands = LEGACY_BANDS[dr]
     ra = float(coord.ra.deg)
@@ -106,12 +108,7 @@ def _query_once(coord: SkyCoord, radius_arcsec: float, *, dr: str, holder: dict)
       AND 't' = q3c_radial_query(ra, dec, {ra:.8f}, {dec:.8f}, {radius_deg:.8f})
     """
 
-    try:
-        result, endpoint = run_query(query, f"Legacy {dr.upper()}")
-    except Exception as e:
-        print(f"  [Legacy] Query error: {e}")
-        return []
-
+    result, endpoint = run_query(query, f"Legacy {dr.upper()}")
     holder['endpoint'] = endpoint
     if result.empty:
         return []
@@ -187,17 +184,27 @@ def query(coord: SkyCoord, radius_arcsec: float, *,
     Returns
     -------
     result : ProviderResult
-        One row per band on success; a no_match result otherwise. meta
-        carries brickname/release.
+        One row per band on success; a no_match result when the catalog
+        holds nothing within the expanded radius; an error result when every
+        Data Lab route fails. meta carries the answering endpoint and
+        brickname/release.
     """
     if dr not in LEGACY_TABLES:
         raise ValueError(f"unknown Legacy release {dr!r}; known: {sorted(LEGACY_TABLES)}")
 
     holder: dict = {}
-    rows = with_expanding_radius(
-        lambda c, r: _query_once(c, r, dr=dr, holder=holder),
-        coord, radius_arcsec, f"Legacy {dr.upper()}",
-    )
+    try:
+        rows = with_expanding_radius(
+            lambda c, r: _query_once(c, r, dr=dr, holder=holder),
+            coord, radius_arcsec, f"Legacy {dr.upper()}",
+        )
+    except Exception as e:
+        return ProviderResult(
+            provider='legacy', status=STATUS_ERROR,
+            message=f"every Data Lab route failed ({type(e).__name__}: {e}); "
+                    f"an outage, not evidence that the source is absent",
+            meta={'endpoint': None, 'table': LEGACY_TABLES[dr]},
+        )
     if rows:
         return ProviderResult(
             provider='legacy', status=STATUS_OK, rows=rows,
