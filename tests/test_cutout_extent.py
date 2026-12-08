@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import astropy.units as u
 import numpy as np
+import pandas as pd
 import pytest
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from sedphot.images.legacy import PIXSCALE, fetch, stamp_spans_request
+from sedphot.images.legacy import (PIXSCALE, _resolve_brick, _resolve_bricks, fetch,
+                                   stamp_spans_request)
 from sedphot.pipeline import image_fetch_sources
 
 RA0, DEC0 = 210.0, 30.0
@@ -123,3 +125,25 @@ def test_a_pinned_route_uses_only_the_one_asked_for(tmp_path,
 def test_an_unknown_route_is_refused(tmp_path) -> None:
     with pytest.raises(ValueError, match="unknown Legacy route"):
         fetch(COORD, cache_dir=tmp_path, route='nersc')
+
+
+# ------------------------------------
+# Brick lookup
+# ------------------------------------
+def test_the_closest_source_names_the_brick(monkeypatch) -> None:
+    rows = pd.DataFrame({'brickname': ['2100p300', '2099p300'],
+                         'ra': [RA0 + 0.01, RA0 + 0.0001], 'dec': [DEC0, DEC0]})
+    monkeypatch.setattr('sedphot.images.legacy.run_query',
+                        lambda query, label: (rows, 'https://datalab.test/query'))
+    assert _resolve_brick(COORD, 'dr9')[0] == '2099p300'
+    assert _resolve_bricks(COORD, 'dr9', 60.0) == ['2099p300', '2100p300']
+
+
+def test_a_brick_lookup_outage_raises_only_when_strict(monkeypatch) -> None:
+    def routes_down(query, label):
+        raise ConnectionError("HTTP 504")
+
+    monkeypatch.setattr('sedphot.images.legacy.run_query', routes_down)
+    assert _resolve_brick(COORD, 'dr9') is None
+    with pytest.raises(ConnectionError):
+        _resolve_brick(COORD, 'dr9', strict=True)

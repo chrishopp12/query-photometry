@@ -19,7 +19,7 @@ Data products (cached in cache_dir, the target's Photometry/Legacy/):
     legacysurvey-<dr>-<brick>-invvar-<band>.fits.fz   brick inverse variance
 
 Requirements:
-    requests, numpy, astropy, astroquery
+    requests, numpy, astropy
 
 Notes:
     The viewer layer and coadd hemisphere follow the data release and the
@@ -33,7 +33,6 @@ Notes:
 from __future__ import annotations
 
 import io
-import warnings
 from pathlib import Path
 
 import requests
@@ -42,8 +41,9 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 from ..catalogs.legacy import LEGACY_DR_DEFAULT
+from ..datalab import run_query
 from ..results import STATUS_ERROR, STATUS_NO_COVERAGE, ImageProduct, ProviderResult
-from ..retry import retry_transient, try_services
+from ..retry import try_services
 from .common import mosaic_first_valid, warn_undersized_cache
 
 # ------------------------------------
@@ -51,11 +51,10 @@ from .common import mosaic_first_valid, warn_undersized_cache
 # ------------------------------------
 VIEWER_URL = "https://www.legacysurvey.org/viewer/fits-cutout"
 COADD_BASE = "https://portal.nersc.gov/cfs/cosmo/data/legacysurvey"
-TAP_URL = "https://datalab.noirlab.edu/tap"
 # NOIRLab Data Lab cutout service: serves the SAME DR coadd pixels as the
 # viewer, from a host independent of NERSC -- the cutout fallback when
 # legacysurvey.org and portal.nersc.gov are down. The brick is resolved from
-# the Data Lab TAP catalog (also NERSC-independent), then each band is cut
+# the Tractor catalog on Data Lab (also NERSC-independent), then each band is cut
 # from legacysurvey-<brick>-image-<band>.fits.fz.
 NOIRLAB_CUTOUT_URL = "https://datalab.noirlab.edu/svc/cutout"
 
@@ -274,7 +273,6 @@ def _resolve_brick(coord: SkyCoord, dr: str,
     the closest is picked here.
     """
     import numpy as np
-    from astroquery.utils.tap.core import TapPlus
     table = {'dr9': 'ls_dr9.tractor', 'dr10': 'ls_dr10.tractor'}[dr]
     query = f"""
     SELECT brickname, ra, dec FROM {table}
@@ -282,24 +280,19 @@ def _resolve_brick(coord: SkyCoord, dr: str,
       AND 't' = q3c_radial_query(ra, dec, {coord.ra.deg:.8f}, {coord.dec.deg:.8f},
                                  {60.0 / 3600.0:.8f})
     """
-    def _run():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return TapPlus(url=TAP_URL).launch_job(query).get_results()
-
     try:
-        result = retry_transient(_run, "Legacy brick TAP")
+        result, _ = run_query(query, "Legacy brick")
     except Exception as e:
-        print(f"  [Legacy] brick resolution failed after retries: {e}")
+        print(f"  [Legacy] brick resolution failed on every Data Lab route: {e}")
         if strict:
-            raise      # let a TAP outage surface as an error, not no-coverage
+            raise      # let a Data Lab outage surface as an error, not no-coverage
         return None
     if len(result) == 0:
         return None
     sources = SkyCoord(np.asarray(result['ra'], dtype=float),
                        np.asarray(result['dec'], dtype=float), unit='deg')
     closest = int(coord.separation(sources).argmin())
-    brickname = str(result[closest]['brickname'])
+    brickname = str(result['brickname'].iloc[closest])
     return brickname, _hemisphere(coord, dr)
 
 
@@ -314,7 +307,6 @@ def _resolve_bricks(coord: SkyCoord, dr: str,
     prefers the brick that owns the target's own pixels.
     """
     import numpy as np
-    from astroquery.utils.tap.core import TapPlus
     table = {'dr9': 'ls_dr9.tractor', 'dr10': 'ls_dr10.tractor'}[dr]
     query = f"""
     SELECT brickname, ra, dec FROM {table}
@@ -322,13 +314,8 @@ def _resolve_bricks(coord: SkyCoord, dr: str,
       AND 't' = q3c_radial_query(ra, dec, {coord.ra.deg:.8f}, {coord.dec.deg:.8f},
                                  {radius_arcsec / 3600.0:.8f})
     """
-    def _run():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return TapPlus(url=TAP_URL).launch_job(query).get_results()
-
     try:
-        result = retry_transient(_run, "Legacy neighbor-brick TAP")
+        result, _ = run_query(query, "Legacy neighbor brick")
     except Exception as e:
         print(f"  [Legacy] neighbor-brick resolution failed: {e}")
         return []
@@ -339,7 +326,7 @@ def _resolve_bricks(coord: SkyCoord, dr: str,
     order = np.argsort(coord.separation(sources).arcsec)
     ordered = []
     for i in order:
-        name = str(result[int(i)]['brickname'])
+        name = str(result['brickname'].iloc[int(i)])
         if name not in ordered:
             ordered.append(name)
     return ordered
