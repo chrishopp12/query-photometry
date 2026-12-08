@@ -309,7 +309,9 @@ A job's membership is a set of positions, each with its own frozen shape, so
 it cannot be expressed on a command line -- hence a config file, and one
 meant to be *read*: planning writes it (plus a flat `.csv` of every member),
 a human reviews it, execution runs it. Planning works offline from each
-field's cached Tractor scene catalog.
+field's cached Tractor scene catalog. A neighbor rides along when its flux is
+at least `--companion-flux-ratio` of the target's, compared in r by default or
+in W1 with `--companion-band W1`; W1 lies inside SPHEREx's wavelength range.
 
 Each member is `science` (its spectrum is a product, and lands in its own
 galaxy directory exactly where a single-position extraction would) or

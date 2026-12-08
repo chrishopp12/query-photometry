@@ -1421,7 +1421,10 @@ flags (the plan decides those), plus:
 -{}-no-companions & (switch) & Group targets only; do not add catalog
   neighbors. & off \\[2pt]
 -{}-companion-flux-ratio & number & Add a neighbor when it is at least this
-  fraction of the target's brightness. & 0.1 \\[2pt]
+  fraction of the target's brightness in the companion band. & 0.1 \\[2pt]
+-{}-companion-band & \texttt{r} or \texttt{W1} & Band that brightness is
+  compared in. W1 lies inside SPHEREx's wavelength range, so it ranks
+  neighbors by the light SPHEREx records. & \texttt{r} \\[2pt]
 -{}-bkg-size & pixels & Background region recorded in the config. & 15 \\[2pt]
 -{}-mjd-range & two numbers & Visit window recorded in the config. & none \\[2pt]
 -{}-cutout-size & arcsec & Stamp width the scene catalogs were cached at. &

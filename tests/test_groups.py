@@ -392,3 +392,45 @@ def test_parallel_groups_keep_their_own_logs(tmp_path, monkeypatch):
         log_lines = (tmp_path / "logs" / f"{gid}.log").read_text().splitlines()
         assert log_lines == [f"line from {gid}"] * 20
 
+
+# ------------------------------------
+# The neighbor band
+# ------------------------------------
+def _scene_w1(rows):
+    return pd.DataFrame(rows, columns=["ra", "dec", "type", "sersic",
+                                       "shape_r", "shape_e1", "shape_e2",
+                                       "flux_r", "flux_w1"])
+
+
+def _ancillary_positions(config):
+    return sorted((m["ra_deg"], m["dec_deg"]) for m in config["groups"][0]["members"]
+                  if m["role"] == "ancillary")
+
+
+def test_the_neighbor_floor_follows_the_chosen_band(monkeypatch):
+    targets = [{"name": "a", "label": "a", "ra_deg": 217.0, "dec_deg": 57.0,
+                "dir": "Galaxies/a"}]
+    blue, red = (217.002, 57.0), (217.0, 57.002)
+    _fake_catalog(monkeypatch, _scene_w1([
+        [217.0, 57.0, "SER", 4.0, 3.0, 0.1, 0.0, 100.0, 100.0],   # a itself
+        [*blue, "DEV", 4.0, 1.5, 0.0, 0.0, 50.0, 2.0],            # bright in r only
+        [*red, "DEV", 4.0, 1.5, 0.0, 0.0, 2.0, 50.0],             # bright in W1 only
+    ]))
+    by_r = plan_groups(targets, blend_radius_as=20.0, companion_band="r",
+                       progress=lambda m: None)
+    by_w1 = plan_groups(targets, blend_radius_as=20.0, companion_band="W1",
+                        progress=lambda m: None)
+    assert _ancillary_positions(by_r) == [blue]
+    assert _ancillary_positions(by_w1) == [red]
+    assert "W1 flux" in by_w1["description"]
+
+
+def test_a_w1_plan_refuses_a_scene_without_w1(monkeypatch):
+    targets = [{"name": "a", "label": "a", "ra_deg": 217.0, "dec_deg": 57.0,
+                "dir": "Galaxies/a"}]
+    _fake_catalog(monkeypatch, _scene([[217.0, 57.0, "SER", 4.0, 3.0, 0.1, 0.0, 100.0]]))
+    with pytest.raises(ValueError, match="flux_w1"):
+        plan_groups(targets, companion_band="W1", progress=lambda m: None)
+    with pytest.raises(ValueError, match="companion band"):
+        plan_groups(targets, companion_band="z", progress=lambda m: None)
+

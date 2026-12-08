@@ -161,7 +161,7 @@ The package carries a large private vocabulary. Read this before the deep sectio
 | **science member** | `spherex.py` `ROLE_SCIENCE` | A member whose spectrum is a product in its own right. Its table lands in its own galaxy directory, in exactly the shape a single-position extraction produces — which is what keeps a joint extraction consumable by anything reading one table per galaxy. Needs an `out_dir`. |
 | **ancillary member** | `spherex.py` `ROLE_ANCILLARY` | A member present only to absorb light that would otherwise land on a science member. Its spectrum is archived with the group, never in a galaxy directory; with no `group_dir` it is fit and then discarded, which is reported. |
 | **blend radius** | `groups.py` `DEFAULT_BLEND_RADIUS_AS` | 45″ (~7 SPHEREx pixels). Targets closer than this share a job. Linking is **transitive** (single-linkage): A near B near C is one group even when A and C are apart, because blending is transitive at the PSF scale. |
-| **companion** | `groups.py` `_companions_for` | A catalog neighbor that is not itself a target, seated as an ancillary member when its r flux is at least `DEFAULT_COMPANION_FLUX_RATIO` (0.1) of the science member's. Below that it cannot move the science flux past the noise and would cost one of twenty seats. |
+| **companion** | `groups.py` `_companions_for` | A catalog neighbor that is not itself a target, seated as an ancillary member when its flux in the planner's companion band (r by default, or W1) is at least `DEFAULT_COMPANION_FLUX_RATIO` (0.1) of the science member's. Below that it cannot move the science flux past the noise and would cost one of twenty seats. |
 | **queue budget** | `spherex.py` `QUEUE_TIMEOUT` | The bound on how long a job may wait to **start**, kept separate from `timeout`, the bound on how long it may **run**. A single wall-clock budget makes the client's patience depend on how many jobs the caller submitted, so the tail of a deep queue would be killed for the service being busy. |
 
 ### Scheduling a sweep
@@ -673,14 +673,17 @@ load_config(path) -> dict            # validates everything checkable offline
 sources_for(group, config) -> list[GroupSource]
 link_groups(coords, radius_arcsec) -> list[list[int]]
 plan_groups(targets, *, blend_radius_as=45.0, model='sersic',
-            companions=True, companion_flux_ratio=0.1, ...) -> dict
+            companions=True, companion_flux_ratio=0.1,
+            companion_band='r', ...) -> dict
 write_config(config, path) -> (Path, Path)
 run_config(config, *, report_path, workers=1, resume=True,
            only=None, log_dir=None) -> dict
 ```
 
 Constants: `DEFAULT_BLEND_RADIUS_AS = 45.0`, `DEFAULT_COMPANION_FLUX_RATIO = 0.1`,
-`POINT_LIKE_REFF_AS = 0.5`, `DOCUMENTED_CONCURRENCY = 2`, `SCHEMA_VERSIONS = (1,)`.
+`COMPANION_BAND_COLUMNS = {'r': 'flux_r', 'W1': 'flux_w1'}`,
+`DEFAULT_COMPANION_BAND = 'r'`, `POINT_LIKE_REFF_AS = 0.5`,
+`DOCUMENTED_CONCURRENCY = 2`, `SCHEMA_VERSIONS = (1,)`.
 
 **Invariants.**
 - A group over `GROUP_SOURCES_MAX = 20` is refused here, because the tool keeps the
@@ -701,6 +704,10 @@ Constants: `DEFAULT_BLEND_RADIUS_AS = 45.0`, `DEFAULT_COMPANION_FLUX_RATIO = 0.1
   at once.
 - `DOCUMENTED_CONCURRENCY` is what the service *runs* at once, not a ceiling: the
   rest queue rather than being refused, so exceeding it prints a notice and proceeds.
+- The neighbor floor compares fluxes in one band, `companion_band`: r, or W1
+  (Legacy's forced unWISE photometry, inside SPHEREx's 0.75–5 µm range, so neighbors
+  are ranked by the light SPHEREx records). A W1 plan refuses a scene cache written
+  before the scene carried `flux_w1`; deleting `Photometry/scene/` rebuilds it.
 
 #### `schedule.py`
 The planning pass of a multi-target sweep, and the reason concurrent measurement is
@@ -1408,6 +1415,9 @@ query_shape(coord, radius_arcsec=2.0, *, dr=LEGACY_DR_DEFAULT) -> (shape, origin
   differently.
 - `scene_cols` is built from the release, because DR9 has no i-band columns and a
   `SELECT` naming a missing column fails outright.
+- `scene_cols` carries `flux_w1` for the SPHEREx planner's W1 neighbor floor. The
+  measurement engine does not read it, so a cache written without it still serves a
+  measurement.
 - `query_scene`'s flux floor applies to the **brightest** optical band; an r-only
   floor silently drops very red sources that are bright in z and invisible in r —
   unmodeled, unmasked point sources in the red bands.
@@ -1907,7 +1917,7 @@ renamed — cached filenames are a downstream stability contract.
 python -m pytest tests/
 ```
 
-531 tests, **entirely offline**. No test performs network I/O: the Data Lab
+533 tests, **entirely offline**. No test performs network I/O: the Data Lab
 transport, TAP clients, MAST
 `Observations`, `requests`, and `astroquery` entry points are monkeypatched, and image
 fixtures are synthesized in `tmp_path`. There is no `conftest.py` and no pytest
@@ -1934,7 +1944,7 @@ Coverage by area:
 | Overlay — style keying, WCS checks, marker de-duplication | `test_overlay.py` |
 | SPHEREx, one position — configuration identity, tag stability, reuse rules, shape resolution | `test_spherex_config.py`, `test_spherex_shape.py` |
 | SPHEREx, joint — the uploaded table and its request, the multi-source parse, position attribution, the shape-echo unit check, group identity, product writing | `test_spherex_group.py` |
-| Group configs — schema refusals, planning and companion seating, the sweep's resume/filter/failure isolation, per-group logs under parallel workers | `test_groups.py` |
+| Group configs — schema refusals, planning and companion seating (in r or W1), the sweep's resume/filter/failure isolation, per-group logs under parallel workers | `test_groups.py` |
 | Sweep scheduling and execution — census, grouping, boundary audits, the registry merge | `test_schedule.py`, `test_batch.py` |
 | Dereddening — the tier ladder and the IRSA column pairing | `test_dered.py` |
 | Absent bands and cutout extent | `test_absent_bands.py`, `test_cutout_extent.py` |
