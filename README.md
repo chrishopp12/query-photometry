@@ -57,8 +57,9 @@ Many galaxies:
 
 ## Providers
 
-Catalogs: `legacy` (Tractor via Datalab TAP; optical + unWISE-forced WISE,
-MW transmission carried per band, dr9/dr10), `panstarrs` (VizieR),
+Catalogs: `legacy` (Tractor on NOIRLab Data Lab, through its query
+service with TAP as the fallback; optical + unWISE-forced WISE, MW
+transmission carried per band, dr9/dr10), `panstarrs` (VizieR),
 `sdss` (DR17 cModel + native extinction), `galex` (GUVcat_AIS via VizieR),
 `jplus` (DR3 PSFCOR via the CEFCA TAP), `allwise` (IRSA, Vega->AB),
 `hst` (HAP point/segment catalogs via MAST).
@@ -274,8 +275,9 @@ bias for extended sources -- with the shape resolved in order:
 2. `--sersic-from <band>` -- fit on that band's image
 3. default: the Legacy Tractor catalog shape (`type`, `sersic`, `shape_r`,
    `e1`/`e2` -> n, b/a, PA east of north; SER keeps its fitted index,
-   DEV/EXP/REX fix n = 4/1/1). The TAP lookup is retried, and when it still
-   fails -- or the source has no extended shape -- the verb aborts nonzero.
+   DEV/EXP/REX fix n = 4/1/1). The lookup tries Data Lab's query service and
+   then its TAP endpoint, and when both fail -- or the source has no extended
+   shape -- the verb aborts nonzero.
    A written table is never overwritten, so a wrong shape would be permanent.
    Proceed deliberately with `--sersic-params`, `--sersic-from`, or
    `--model psf`.

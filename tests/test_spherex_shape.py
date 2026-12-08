@@ -1,6 +1,4 @@
-"""SPHEREx shape resolution: retry the Tractor lookup, abort on failure."""
-import time
-
+"""SPHEREx shape resolution: a failed Tractor lookup aborts the extraction."""
 import pandas as pd
 import pytest
 from astropy.coordinates import SkyCoord
@@ -14,42 +12,20 @@ COORD = SkyCoord(217.0, 56.9, unit='deg')
 
 
 # ------------------------------------
-# query_shape transport behavior
+# query_shape lookup outcomes
 # ------------------------------------
-def test_query_shape_retries_then_raises(monkeypatch):
-    monkeypatch.setattr(time, 'sleep', lambda s: None)
-    calls = []
+def test_query_shape_raises_when_every_route_fails(monkeypatch):
+    def routes_down(query, label):
+        raise ConnectionError("HTTP 504")
 
-    class FakeTap:
-        def __init__(self, url):
-            pass
-
-        def launch_job(self, query):
-            calls.append(1)
-            raise ConnectionError("HTTP 504")
-
-    monkeypatch.setattr(legacy, 'TapPlus', FakeTap)
-    with pytest.raises(RuntimeError, match="after retries"):
+    monkeypatch.setattr(legacy, 'run_query', routes_down)
+    with pytest.raises(RuntimeError, match="every Data Lab route"):
         legacy.query_shape(COORD)
-    assert len(calls) == 3  # the transient policy actually retried
 
 
 def test_query_shape_empty_is_none(monkeypatch):
-    class FakeJob:
-        def get_results(self):
-            class Result:
-                def to_pandas(self):
-                    return pd.DataFrame()
-            return Result()
-
-    class FakeTap:
-        def __init__(self, url):
-            pass
-
-        def launch_job(self, query):
-            return FakeJob()
-
-    monkeypatch.setattr(legacy, 'TapPlus', FakeTap)
+    monkeypatch.setattr(legacy, 'run_query',
+                        lambda query, label: (pd.DataFrame(), 'https://datalab.test/query'))
     assert legacy.query_shape(COORD) is None
 
 
@@ -66,7 +42,7 @@ def _forbid_fetch(monkeypatch):
 def test_lookup_failure_aborts_before_submitting(monkeypatch, tmp_path):
     monkeypatch.setattr(legacy, 'query_shape',
                         lambda coord, **kw: (_ for _ in ()).throw(
-                            RuntimeError("shape query failed after retries")))
+                            RuntimeError("shape query failed on every Data Lab route")))
     submitted = _forbid_fetch(monkeypatch)
     result = pipeline.run_spherex(COORD, 'x', tmp_path, model='sersic')
     assert result.status == STATUS_ERROR

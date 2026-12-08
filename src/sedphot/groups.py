@@ -36,6 +36,8 @@ Notes:
     rest without an error, so a group over the cap is refused here.
   - The service runs two jobs at once and QUEUES the rest rather than
     refusing them, so --workers above that is a notice, not an error.
+  - With a log directory, each group's output reaches only its own log,
+    however many workers run at once.
     Queued time is budgeted separately from run time, which is what
     keeps a deep queue from timing out its own tail.
   - A job is point-source or elliptical as a whole. Under the sersic
@@ -47,10 +49,12 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, TextIO
 
 import astropy.units as u
 import numpy as np
@@ -65,6 +69,9 @@ from .spherex import (GROUP_SOURCES_MAX, GROUP_ROLES, QUEUE_TIMEOUT,
                       check_shape, fetch_group, group_config_payload,
                       group_extraction_tag, group_is_complete,
                       sersic_from_shape)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 # ------------------------------------
 # Constants
@@ -580,8 +587,55 @@ def write_config(config: dict, path: str | Path) -> tuple[Path, Path]:
 # Execution
 # ------------------------------------
 
-def _run_group(group: dict, config: dict, *, log_dir=None) -> dict:
-    """Run one group; never raises."""
+class _ThreadStdout:
+    """A sys.stdout stand-in that sends each thread's output to its own stream.
+
+    redirect_stdout swaps sys.stdout for the whole program, so worker
+    threads that each redirect it write into one another's logs, and a
+    worker that finishes can restore a log another has already closed.
+    This router is installed once for the whole sweep instead. A worker
+    names its own stream with route(); a thread that names none writes to
+    the stream sys.stdout held when the router was made.
+    """
+
+    def __init__(self, default: TextIO) -> None:
+        self._default = default
+        self._local = threading.local()
+
+    def _stream(self) -> TextIO:
+        stream = getattr(self._local, 'stream', None)
+        return stream if stream is not None else self._default
+
+    def write(self, text: str) -> int:
+        return self._stream().write(text)
+
+    def flush(self) -> None:
+        self._stream().flush()
+
+    def __getattr__(self, name: str) -> object:
+        # Anything else asked of sys.stdout (encoding, isatty, fileno)
+        # answers for the calling thread's stream.
+        if name.startswith('_'):
+            raise AttributeError(name)
+        return getattr(self._stream(), name)
+
+    @contextmanager
+    def route(self, stream: TextIO) -> Iterator[None]:
+        """Send the calling thread's output to `stream` inside the block."""
+        self._local.stream = stream
+        try:
+            yield
+        finally:
+            self._local.stream = None
+
+
+def _run_group(group: dict, config: dict, *, router: _ThreadStdout,
+               log_dir=None) -> dict:
+    """Run one group; never raises.
+
+    With log_dir, the group's output goes to <log_dir>/<id>.log through
+    router, which the sweep installs as sys.stdout.
+    """
     import time
 
     group_id = group["id"]
@@ -615,7 +669,7 @@ def _run_group(group: dict, config: dict, *, log_dir=None) -> dict:
             # ends, which for a job measured in tens of minutes reads as
             # a hang to whoever is watching.
             with path.open("w", encoding="utf-8", buffering=1) as handle:
-                with redirect_stdout(handle):
+                with router.route(handle):
                     result = body()
         else:
             result = body()
@@ -729,12 +783,15 @@ def run_config(
 
     if pending:
         # Threads, not processes: a job is a long poll, so the work is
-        # waiting on IRSA rather than on this machine.
-        with ThreadPoolExecutor(max_workers=min(workers, len(pending))) as pool:
-            futures = [pool.submit(_run_group, group, config,
-                                   log_dir=log_dir) for group in pending]
-            for future in as_completed(futures):
-                record(future.result())
+        # waiting on IRSA rather than on this machine. The router keeps
+        # each worker's output in that worker's own log.
+        router = _ThreadStdout(sys.stdout)
+        with redirect_stdout(router):
+            with ThreadPoolExecutor(max_workers=min(workers, len(pending))) as pool:
+                futures = [pool.submit(_run_group, group, config, router=router,
+                                       log_dir=log_dir) for group in pending]
+                for future in as_completed(futures):
+                    record(future.result())
 
     counts: dict[str, int] = {}
     for row in rows:

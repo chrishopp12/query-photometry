@@ -3,10 +3,11 @@ gaia.py
 
 Gaia DR3 Scene-Input Catalog
 ---------------------------------------------------------
-Cone queries against gaia_dr3.gaia_source through the NOIRLab Datalab TAP
-service (the same endpoint that serves the Legacy Surveys tables). This is
-a scene-input catalog module, not a photometry provider: it returns the
-raw catalog DataFrame for scene construction and does not join
+Cone queries against gaia_dr3.gaia_source on NOIRLab Data Lab (the database
+that serves the Legacy Surveys tables), sent through sedphot.datalab, which
+tries Data Lab's query service and then its TAP endpoint. This is a
+scene-input catalog module, not a photometry provider: it returns the raw
+catalog DataFrame for scene construction and does not join
 catalogs.CATALOG_PROVIDERS.
 
 Column conventions:
@@ -16,27 +17,24 @@ Column conventions:
     converted here.
 
 Requirements:
-    pandas, astropy, astroquery
+    pandas, astropy
 
 Notes:
     Cache-first: when cache_path names an existing file the frame is read
     from disk and the network is never touched. Gaia membership alone does
     not confirm a star -- compact galaxy nuclei appear in Gaia -- so star
     confirmation thresholds are applied by the caller, not here.
-    Unlike the ProviderResult providers, a TAP failure here raises after
-    retries rather than being reported as a status.
+    Unlike the ProviderResult providers, a failure here raises once every
+    Data Lab route has failed, rather than being reported as a status.
 """
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 
 import pandas as pd
 from astropy.coordinates import SkyCoord
-from astroquery.utils.tap.core import TapPlus
 
-from ..retry import retry_transient
-from .legacy import LEGACY_URL
+from ..datalab import run_query
 
 
 # ------------------------------------
@@ -95,14 +93,7 @@ def query_cone(
     WHERE 't' = q3c_radial_query(ra, dec, {ra:.8f}, {dec:.8f}, {radius_deg:.8f})
     """
 
-    def _run():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tap = TapPlus(url=LEGACY_URL)
-            job = tap.launch_job(query)
-            return job.get_results().to_pandas()
-
-    gaia_df = retry_transient(_run, "Gaia DR3 TAP")
+    gaia_df, _ = run_query(query, "Gaia DR3")
     if cache is not None:
         # Write, then read back: the network path returns exactly what a
         # later cache hit will return (the CSV round trip normalizes dtypes).

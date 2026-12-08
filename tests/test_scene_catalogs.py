@@ -22,34 +22,21 @@ def fast_retries(monkeypatch):
 # ------------------------------------
 # Fakes and synthetic frames
 # ------------------------------------
-class NoNetworkTap:
-    """TapPlus stand-in for cache-hit tests: any contact is a failure."""
-
-    def __init__(self, url):
-        raise AssertionError("cache hit must not touch the network")
+def no_network(query, label):
+    """run_query stand-in for cache-hit tests: any contact is a failure."""
+    raise AssertionError("cache hit must not touch the network")
 
 
-def serve_once_tap(frame, queries):
-    """Build a TapPlus stand-in serving `frame` once; a second contact raises."""
+def serve_once(frame, queries):
+    """Build a run_query stand-in serving `frame` once; a second contact raises."""
 
-    class FakeJob:
-        def get_results(self):
-            class Result:
-                def to_pandas(self):
-                    return frame.copy()
-            return Result()
+    def fake_run_query(query, label):
+        queries.append(query)
+        if len(queries) > 1:
+            raise AssertionError("the cache should answer the second call")
+        return frame.copy(), 'https://datalab.test/query'
 
-    class FakeTap:
-        def __init__(self, url):
-            pass
-
-        def launch_job(self, query):
-            queries.append(query)
-            if len(queries) > 1:
-                raise AssertionError("the cache should answer the second call")
-            return FakeJob()
-
-    return FakeTap
+    return fake_run_query
 
 
 def scene_frame():
@@ -127,7 +114,7 @@ def test_scene_cols_are_the_expected_set():
 # Cache-first: an existing CSV answers with no network contact
 # ------------------------------------
 def test_query_cone_cache_hit_skips_network(tmp_path, monkeypatch):
-    monkeypatch.setattr(gaia, 'TapPlus', NoNetworkTap)
+    monkeypatch.setattr(gaia, 'run_query', no_network)
     cache = tmp_path / 'gaia.csv'
     gaia_frame().to_csv(cache, index=False)
     out = gaia.query_cone(COORD, 100.0, cache_path=str(cache))
@@ -135,7 +122,7 @@ def test_query_cone_cache_hit_skips_network(tmp_path, monkeypatch):
 
 
 def test_query_scene_cache_hit_skips_network(tmp_path, monkeypatch):
-    monkeypatch.setattr(legacy, 'TapPlus', NoNetworkTap)
+    monkeypatch.setattr(legacy, 'run_query', no_network)
     cache = tmp_path / 'scene.csv'
     scene_frame().to_csv(cache, index=False)
     out = legacy.query_scene(COORD, 100.0, cache_path=cache)
@@ -152,7 +139,7 @@ def test_query_scene_cache_hit_skips_network(tmp_path, monkeypatch):
 # ------------------------------------
 def test_query_scene_network_writes_cache_then_reuses(tmp_path, monkeypatch):
     queries = []
-    monkeypatch.setattr(legacy, 'TapPlus', serve_once_tap(scene_frame(), queries))
+    monkeypatch.setattr(legacy, 'run_query', serve_once(scene_frame(), queries))
     cache = tmp_path / 'scene.csv'
     first = legacy.query_scene(COORD, 100.0, cache_path=cache)
     assert cache.exists()
@@ -170,7 +157,7 @@ def test_query_scene_network_writes_cache_then_reuses(tmp_path, monkeypatch):
 
 def test_query_cone_network_writes_cache_then_reuses(tmp_path, monkeypatch):
     queries = []
-    monkeypatch.setattr(gaia, 'TapPlus', serve_once_tap(gaia_frame(), queries))
+    monkeypatch.setattr(gaia, 'run_query', serve_once(gaia_frame(), queries))
     cache = tmp_path / 'gaia.csv'
     first = gaia.query_cone(COORD, 100.0, cache_path=cache)
     assert cache.exists()
@@ -183,7 +170,7 @@ def test_query_cone_network_writes_cache_then_reuses(tmp_path, monkeypatch):
 
 def test_query_scene_without_cache_returns_processed_frame(monkeypatch):
     queries = []
-    monkeypatch.setattr(legacy, 'TapPlus', serve_once_tap(scene_frame(), queries))
+    monkeypatch.setattr(legacy, 'run_query', serve_once(scene_frame(), queries))
     out = legacy.query_scene(COORD, 100.0)
     assert len(queries) == 1
     assert out['flux_r'].tolist() == [40.0, 10.0, 4.0]
@@ -192,7 +179,7 @@ def test_query_scene_without_cache_returns_processed_frame(monkeypatch):
 
 def test_query_scene_selects_release_table_and_rejects_unknown(monkeypatch):
     queries = []
-    monkeypatch.setattr(legacy, 'TapPlus', serve_once_tap(scene_frame(), queries))
+    monkeypatch.setattr(legacy, 'run_query', serve_once(scene_frame(), queries))
     legacy.query_scene(COORD, 100.0, dr='dr10')
     assert 'ls_dr10.tractor' in queries[0]
     assert 'psfsize_i' in queries[0]       # dr10 carries the i-band set
