@@ -1,5 +1,6 @@
 """Group configs: validation, planning, and the sweep."""
 import json
+import threading
 
 import astropy.units as u
 import pandas as pd
@@ -365,3 +366,29 @@ def test_per_group_logs_are_written(tmp_path, monkeypatch):
     run_config(loaded, report_path=tmp_path / "report.csv",
                log_dir=tmp_path / "logs", progress=lambda m: None)
     assert "inside the job" in (tmp_path / "logs" / "g001.log").read_text()
+
+
+def test_parallel_groups_keep_their_own_logs(tmp_path, monkeypatch):
+    ids = ["g001", "g002", "g003", "g004"]
+    config = _config([{"id": gid, "members": [_member(gid, 217.0 + i, 57.0)]}
+                      for i, gid in enumerate(ids)])
+    loaded = load_config(_write(tmp_path, config))
+    # Every worker is inside its own log before any of them prints.
+    all_started = threading.Barrier(len(ids))
+
+    def fake(sources, *, group_id, **kwargs):
+        all_started.wait(timeout=10)
+        for _ in range(20):
+            print(f"line from {group_id}")
+        kwargs['on_job_url'](f"https://irsa/{group_id}")
+        return ProviderResult(provider='spherex', status=STATUS_OK,
+                              message="done", meta={'tag': 't'})
+    monkeypatch.setattr(groups_mod, 'fetch_group', fake)
+    summary = run_config(loaded, report_path=tmp_path / "report.csv",
+                         workers=len(ids), log_dir=tmp_path / "logs",
+                         progress=lambda m: None)
+    assert summary["counts"].get(STATUS_OK) == len(ids)
+    for gid in ids:
+        log_lines = (tmp_path / "logs" / f"{gid}.log").read_text().splitlines()
+        assert log_lines == [f"line from {gid}"] * 20
+
