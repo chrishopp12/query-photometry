@@ -52,6 +52,23 @@ def serve_once_tap(frame, queries):
     return FakeTap
 
 
+def no_network(query, label):
+    """run_query stand-in for cache-hit tests: any contact is a failure."""
+    raise AssertionError("cache hit must not touch the network")
+
+
+def serve_once(frame, queries):
+    """Build a run_query stand-in serving `frame` once; a second contact raises."""
+
+    def fake_run_query(query, label):
+        queries.append(query)
+        if len(queries) > 1:
+            raise AssertionError("the cache should answer the second call")
+        return frame.copy(), 'https://datalab.test/query'
+
+    return fake_run_query
+
+
 def scene_frame():
     """Three Tractor rows in dr9 scene_cols order, deliberately not flux-sorted."""
     return pd.DataFrame({
@@ -127,7 +144,7 @@ def test_scene_cols_are_the_expected_set():
 # Cache-first: an existing CSV answers with no network contact
 # ------------------------------------
 def test_query_cone_cache_hit_skips_network(tmp_path, monkeypatch):
-    monkeypatch.setattr(gaia, 'TapPlus', NoNetworkTap)
+    monkeypatch.setattr(gaia, 'run_query', no_network)
     cache = tmp_path / 'gaia.csv'
     gaia_frame().to_csv(cache, index=False)
     out = gaia.query_cone(COORD, 100.0, cache_path=str(cache))
@@ -170,7 +187,7 @@ def test_query_scene_network_writes_cache_then_reuses(tmp_path, monkeypatch):
 
 def test_query_cone_network_writes_cache_then_reuses(tmp_path, monkeypatch):
     queries = []
-    monkeypatch.setattr(gaia, 'TapPlus', serve_once_tap(gaia_frame(), queries))
+    monkeypatch.setattr(gaia, 'run_query', serve_once(gaia_frame(), queries))
     cache = tmp_path / 'gaia.csv'
     first = gaia.query_cone(COORD, 100.0, cache_path=cache)
     assert cache.exists()
