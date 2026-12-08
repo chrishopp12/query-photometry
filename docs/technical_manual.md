@@ -468,6 +468,22 @@ Four composable policies.
 not work — `VizierClass` captures the config value in a signature default at import.
 `query_fn` receives the hostname and must construct `Vizier(vizier_server=server, ...)`.
 
+#### `datalab.py`
+```python
+run_query(query, label) -> (DataFrame, endpoint_url)
+```
+Every query sedphot sends to NOIRLab Data Lab goes through `run_query`: the Legacy
+catalog, shape and scene lookups, the Gaia cone, and the brick lookups behind Legacy
+images. Two routes reach the same database: the query service that Data Lab's own
+client uses (`QUERY_SERVICE_URL`, answered in CSV), then the synchronous TAP endpoint
+(`TAP_SYNC_URL`, answered as a VOTable whose columns are read by field name). The
+routes are rotated with `try_services`, one attempt each per round, and each attempt
+is limited to `SERVICE_TIMEOUT_S` (60 s), so a route that hangs costs one bounded
+wait. A route that answers is final even with no rows: both routes read the same
+tables, so asking the other would only repeat the answer. When every route fails on
+both rounds, the last error is raised, and each caller decides what an outage means
+(the Legacy catalog provider reports `error`; the shape, scene and Gaia lookups raise).
+
 #### `dered.py`
 Opt-in Milky Way dereddening, three tiers per row: native `mw_transmission` from the
 provider; else an `EXT_COEFF` coefficient times an IRSA SFD E(B−V) fetched once per
@@ -678,7 +694,11 @@ Constants: `DEFAULT_BLEND_RADIUS_AS = 45.0`, `DEFAULT_COMPANION_FLUX_RATIO = 0.1
   only when every science member already carries that exact extraction. Change the
   blend radius or a shape and the tag changes, so the group correctly re-runs.
 - Execution uses **threads, not processes** — a job is a long poll, so the work is
-  waiting on IRSA rather than on this machine.
+  waiting on IRSA rather than on this machine. The threads share one `sys.stdout`,
+  so per-group logs go through a router installed as `sys.stdout` for the sweep,
+  which sends each thread's output to that thread's own log.
+  `contextlib.redirect_stdout` cannot do this: it swaps the stream for every thread
+  at once.
 - `DOCUMENTED_CONCURRENCY` is what the service *runs* at once, not a ceiling: the
   rest queue rather than being refused, so exceeding it prints a notice and proceeds.
 
@@ -1322,7 +1342,7 @@ run order. Downloads cache under `Photometry/<Instrument>/`.
 
 | Module | Source | Notes |
 |---|---|---|
-| `legacy.py` | legacysurvey.org `fits-cutout`, NOIRLab Data Lab cutout, NERSC brick coadds | Two routes. **Cutouts** (default) are fast and sized to the request but serve no inverse variance; the two cutout hosts are rotated with `try_services`, so a dead primary costs one failed call rather than a backoff cycle. **Bricks** (`use_bricks`) give image + invvar per band at tens of MB. Layer and hemisphere follow the release and the Dec 32.375° boundary, with the other hemisphere tried on a miss. An all-zero cutout is treated as no coverage. Brick identity is read from cached filenames first, so a re-measure skips TAP entirely. |
+| `legacy.py` | legacysurvey.org `fits-cutout`, NOIRLab Data Lab cutout, NERSC brick coadds | Two routes. **Cutouts** (default) are fast and sized to the request but serve no inverse variance; the two cutout hosts are rotated with `try_services`, so a dead primary costs one failed call rather than a backoff cycle. **Bricks** (`use_bricks`) give image + invvar per band at tens of MB. Layer and hemisphere follow the release and the Dec 32.375° boundary, with the other hemisphere tried on a miss. An all-zero cutout is treated as no coverage. Brick identity is read from cached filenames first, so a re-measure skips the catalog lookup entirely; the lookup itself goes through `datalab.run_query`. |
 | `cfht.py` | CADC SODA, collection `CFHTMEGAPIPE` | Candidate stacks are ordered by how well their footprint centers the target, then the first that actually **covers the science aperture** wins (same 95% rule as the measurement gate). When no single stack covers it, overlapping tile-edge stacks are combined by `common.mosaic_first_valid`. A stack with no `PHOTZP` is renamed `*.nophotzp.fits` and stays in the cache as the record that this band was already tried. A CADC outage falls back to whatever stacks are already cached. |
 | `panstarrs.py` | `ps1filenames.py` + `fitscut.cgi` | Coverage is Dec > −30. Cache-complete short circuit skips the listing query. |
 | `sdss.py` | `astroquery.sdss` | The frame is resolved **once** by `query_region` and each band fetched from it by `(run, rerun, camcol, field)`; `get_images(coordinates=...)` is unreliable. Full frames are saved; `size_arcsec` is unused. A band that fails after the frame resolves is dropped and the others kept. |
@@ -1362,7 +1382,7 @@ downloads are the slow step).
 | `sdss.py` | SDSS DR17 via `astroquery.sdss` | `cModelMag` (approximates a galaxy total); `mode == 1` primaries only; transmission from `extinction_*` | `SDSS_u..z` |
 | `jplus.py` | J-PLUS DR3 `jplus.MagABDualObj` via the CEFCA TAP sync endpoint (POSTed directly) | `MAG_PSFCOR` | `JPLUS_<filter>`, 12 bands |
 | `panstarrs.py` | PS1 DR1 via VizieR (`II/349/ps1`) | PSF magnitudes | `PS1_g..y` |
-| `legacy.py` | Legacy Tractor via NOIRLab Datalab TAP | optical broadbands + unWISE forced photometry from the same table; per-band `mw_transmission` carried | `Legacy_<band>`, `WISE_Wn` |
+| `legacy.py` | Legacy Tractor on NOIRLab Data Lab, via `datalab.run_query` | optical broadbands + unWISE forced photometry from the same table; per-band `mw_transmission` carried | `Legacy_<band>`, `WISE_Wn` |
 | `allwise.py` | AllWISE `allwise_p3as_psd` via IRSA | `w*mpro` profile-fit, Vega→AB | `WISE_Wn` |
 | `hst_hap.py` | HAP point/segment catalogs via MAST | prefers segment `MagSegment` (isophotal); falls back to point `MagAp2` with a warning | `HST_<FILTER>` |
 
@@ -1370,7 +1390,7 @@ downloads are the slow step).
 scene-input module: `query_cone(coord, radius_arcsec, *, cache_path=None) ->
 DataFrame` over `gaia_dr3.gaia_source`, returning position, G magnitude, the
 five-parameter astrometric solution with errors, and RUWE. Unlike the
-`ProviderResult` providers, a TAP failure here **raises** after retries.
+`ProviderResult` providers, a failure on every Data Lab route here **raises**.
 
 `legacy.py` also carries the scene-catalog surface:
 
@@ -1756,11 +1776,12 @@ These are the non-obvious behaviors most likely to surprise a maintainer. Each i
 verified against the code.
 
 **A catalog archive outage usually looks like `no_match`, not `error`.** Every catalog
-provider's `_query_once` swallows service failures and returns `[]`;
+provider except Legacy swallows service failures in `_query_once` and returns `[]`;
 `with_expanding_radius` then exhausts its five doubling attempts and the provider
 reports `no_match`. That is indistinguishable from a genuinely empty field. An
 unexpected `no_match` on a target you know is covered is worth re-running later. The
-exceptions: the Legacy *image* provider and `query_shape` do surface errors, and
+exceptions: the Legacy catalog provider reports `error` when every Data Lab route
+fails, the Legacy *image* provider and `query_shape` surface errors, and
 `gaia.query_cone` / `query_scene` raise outright — a scene-catalog outage must not
 silently downgrade a measurement to blind.
 
@@ -1886,7 +1907,8 @@ renamed — cached filenames are a downstream stability contract.
 python -m pytest tests/
 ```
 
-511 tests, **entirely offline**. No test performs network I/O: TAP clients, MAST
+531 tests, **entirely offline**. No test performs network I/O: the Data Lab
+transport, TAP clients, MAST
 `Observations`, `requests`, and `astroquery` entry points are monkeypatched, and image
 fixtures are synthesized in `tmp_path`. There is no `conftest.py` and no pytest
 configuration — the suite runs from a bare invocation.
@@ -1904,14 +1926,15 @@ Coverage by area:
 | Stars — confirmation, geometric routing, the masked/leashed split | `test_stars.py` |
 | Artifacts | `test_artifacts.py` |
 | Rendering primitives | `test_render.py` |
-| Scene catalogs — cache-first behavior, verified by a TAP stand-in that **raises on any contact** | `test_scene_catalogs.py` |
+| Scene catalogs — cache-first behavior, verified by a transport stand-in that **raises on any contact** | `test_scene_catalogs.py` |
+| Data Lab transport and Legacy catalog statuses — route order, an answer with no rows as final, TAP error documents, column names; an outage reported as an error | `test_datalab.py`, `test_legacy_catalog.py` |
 | Image providers — caching, CFHT stack selection and mosaicking, SDSS frame resolution | `test_image_cache.py`, `test_cfht_images.py`, `test_sdss_images.py` |
 | CLI — flag refusal, `run`/`measure` option parity, exit codes | `test_cli.py` |
 | Stage isolation and the SED dered warning | `test_run_stages.py` |
 | Overlay — style keying, WCS checks, marker de-duplication | `test_overlay.py` |
 | SPHEREx, one position — configuration identity, tag stability, reuse rules, shape resolution | `test_spherex_config.py`, `test_spherex_shape.py` |
 | SPHEREx, joint — the uploaded table and its request, the multi-source parse, position attribution, the shape-echo unit check, group identity, product writing | `test_spherex_group.py` |
-| Group configs — schema refusals, planning and companion seating, the sweep's resume/filter/failure isolation | `test_groups.py` |
+| Group configs — schema refusals, planning and companion seating, the sweep's resume/filter/failure isolation, per-group logs under parallel workers | `test_groups.py` |
 | Sweep scheduling and execution — census, grouping, boundary audits, the registry merge | `test_schedule.py`, `test_batch.py` |
 | Dereddening — the tier ladder and the IRSA column pairing | `test_dered.py` |
 | Absent bands and cutout extent | `test_absent_bands.py`, `test_cutout_extent.py` |
