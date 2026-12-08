@@ -332,10 +332,11 @@ def query_shape(coord: SkyCoord, radius_arcsec: float = 2.0, *,
 # Scene catalog (full cone)
 # ------------------------------------
 def scene_cols(dr: str) -> tuple[str, ...]:
-    """Columns the scene engine consumes, for one data release.
+    """Columns the scene engine and the SPHEREx planner consume, for one release.
 
     Position and shape to render each source, then flux / PSF size /
     reduced chi-square per optical band (DR10 adds the i-band set), then
+    the unWISE W1 flux the SPHEREx planner can rank neighbors by, then
     the r-band blend diagnostics. Building the list from the release
     keeps the query valid on both tables: DR9 has no i-band columns, and
     a SELECT naming a missing column fails outright.
@@ -344,7 +345,7 @@ def scene_cols(dr: str) -> tuple[str, ...]:
     cols = ['ra', 'dec', 'type', 'sersic', 'shape_r', 'shape_e1', 'shape_e2']
     for prefix in ('flux', 'psfsize', 'rchisq'):
         cols.extend(f'{prefix}_{band}' for band in optical)
-    return tuple(cols + ['fracflux_r', 'fracin_r'])
+    return tuple(cols + ['flux_w1', 'fracflux_r', 'fracin_r'])
 
 
 def query_scene(

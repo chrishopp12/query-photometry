@@ -58,6 +58,7 @@ def scene_frame():
         'rchisq_g': [1.0, 1.1, 0.9],
         'rchisq_r': [1.2, 0.8, 5.0],
         'rchisq_z': [1.1, 1.0, 1.0],
+        'flux_w1': [30.0, 90.0, 12.0],
         'fracflux_r': [0.05, 0.01, 0.30],
         'fracin_r': [0.98, 1.00, 0.90],
     })
@@ -98,14 +99,14 @@ def test_scene_cols_are_the_expected_set():
         'flux_g', 'flux_r', 'flux_z',
         'psfsize_g', 'psfsize_r', 'psfsize_z',
         'rchisq_g', 'rchisq_r', 'rchisq_z',
-        'fracflux_r', 'fracin_r',
+        'flux_w1', 'fracflux_r', 'fracin_r',
     )
     assert legacy.scene_cols('dr10') == (
         'ra', 'dec', 'type', 'sersic', 'shape_r', 'shape_e1', 'shape_e2',
         'flux_g', 'flux_r', 'flux_i', 'flux_z',
         'psfsize_g', 'psfsize_r', 'psfsize_i', 'psfsize_z',
         'rchisq_g', 'rchisq_r', 'rchisq_i', 'rchisq_z',
-        'fracflux_r', 'fracin_r',
+        'flux_w1', 'fracflux_r', 'fracin_r',
     )
     assert tuple(scene_frame().columns) == legacy.scene_cols('dr9')
 
