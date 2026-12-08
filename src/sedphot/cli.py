@@ -27,7 +27,7 @@ Usage:
     sedphot spherex-plan  --targets CSV --out CONFIG.json [--out-root DIR]
                      [--blend-radius 45.0] [--model {psf,sersic}]
                      [--no-companions] [--companion-flux-ratio 0.1]
-                     [--mjd-range START END]
+                     [--companion-band {r,W1}] [--mjd-range START END]
     sedphot spherex-batch --config CONFIG.json --report CSV
                      [--workers 1] [--only ID ...] [--no-resume]
                      [--log-dir DIR]
@@ -96,7 +96,8 @@ import sys
 from .batch import DEFAULT_STOP_AFTER_FAILURES
 from .catalogs import CATALOG_PROVIDERS
 from .catalogs.legacy import LEGACY_DR_DEFAULT
-from .groups import (DEFAULT_BLEND_RADIUS_AS, DEFAULT_COMPANION_FLUX_RATIO,
+from .groups import (COMPANION_BAND_COLUMNS, DEFAULT_BLEND_RADIUS_AS,
+                     DEFAULT_COMPANION_BAND, DEFAULT_COMPANION_FLUX_RATIO,
                      DOCUMENTED_CONCURRENCY)
 from .images import IMAGE_PROVIDERS
 from .images.legacy import LEGACY_ROUTES, ROUTE_AUTO
@@ -305,6 +306,7 @@ def _cmd_spherex_plan(args: argparse.Namespace) -> None:
         model=args.model,
         companions=not args.no_companions,
         companion_flux_ratio=args.companion_flux_ratio,
+        companion_band=args.companion_band,
         mjd_range=args.mjd_range,
         bkg_size=args.bkg_size,
         legacy_dr=args.legacy_dr,
@@ -739,9 +741,16 @@ def build_parser() -> argparse.ArgumentParser:
                                "neighbors as ancillary members")
     p_sxplan.add_argument('--companion-flux-ratio', type=float,
                           default=DEFAULT_COMPANION_FLUX_RATIO,
-                          help="Seat a neighbor when its r flux is at least "
-                               "this fraction of the science member's "
+                          help="Seat a neighbor when its flux in the companion "
+                               "band is at least this fraction of the science "
+                               "member's "
                                f"[default: {DEFAULT_COMPANION_FLUX_RATIO:g}]")
+    p_sxplan.add_argument('--companion-band', type=str,
+                          default=DEFAULT_COMPANION_BAND,
+                          choices=list(COMPANION_BAND_COLUMNS),
+                          help="Band of the neighbor flux comparison: r, or W1, "
+                               "which lies inside SPHEREx's wavelength range "
+                               f"[default: {DEFAULT_COMPANION_BAND}]")
     p_sxplan.add_argument('--bkg-size', type=float, default=15.0,
                           help="Background estimation region, pixels, recorded "
                                "in the config defaults [default: 15]")

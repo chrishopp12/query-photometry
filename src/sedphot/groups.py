@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, TextIO
 
 import astropy.units as u
 import numpy as np
+import pandas as pd
 from astropy.coordinates import SkyCoord
 
 from .catalogs.legacy import LEGACY_DR_DEFAULT, shape_from_tractor
@@ -88,6 +89,12 @@ DEFAULT_BLEND_RADIUS_AS = 45.0
 # science member's own flux. Below it the neighbor cannot move the
 # science flux by more than the noise, and it costs one of twenty seats.
 DEFAULT_COMPANION_FLUX_RATIO = 0.1
+
+# Band that flux comparison is made in, by name -> scene catalog column.
+# W1 (Legacy's forced unWISE photometry) lies inside SPHEREx's 0.75-5
+# micron range, so it ranks neighbors by the light SPHEREx records.
+COMPANION_BAND_COLUMNS = {"r": "flux_r", "W1": "flux_w1"}
+DEFAULT_COMPANION_BAND = "r"
 
 # Radius given to a point-like member of an elliptical job. The tool
 # reads any radius below SPHEREX_POINT_SOURCE_REFF as a point source, so
@@ -360,6 +367,7 @@ def plan_groups(
         model: str = "sersic",
         companions: bool = True,
         companion_flux_ratio: float = DEFAULT_COMPANION_FLUX_RATIO,
+        companion_band: str = DEFAULT_COMPANION_BAND,
         mjd_range: list[float] | None = None,
         bkg_size: float = 15.0,
         legacy_dr: str = LEGACY_DR_DEFAULT,
@@ -390,8 +398,12 @@ def plan_groups(
         Seat non-target catalog neighbors as ancillary members.
         [default: True]
     companion_flux_ratio : float
-        A neighbor rides along when its r flux is at least this fraction
-        of the science member's. [default: 0.1]
+        A neighbor rides along when its flux in companion_band is at least
+        this fraction of the science member's. [default: 0.1]
+    companion_band : str
+        Band of that comparison: 'r', or 'W1', which lies inside SPHEREx's
+        wavelength range. A W1 plan needs scene catalogs that carry
+        flux_w1. [default: 'r']
     mjd_range : list of float, optional
         Visit window recorded in the config's defaults.
     bkg_size : float
@@ -414,6 +426,9 @@ def plan_groups(
 
     if model not in MODELS:
         raise ValueError(f"model {model!r} is not one of {list(MODELS)}")
+    if companion_band not in COMPANION_BAND_COLUMNS:
+        raise ValueError(f"companion band {companion_band!r} is not one of "
+                         f"{list(COMPANION_BAND_COLUMNS)}")
     coords = SkyCoord([t["ra_deg"] for t in targets] * u.deg,
                       [t["dec_deg"] for t in targets] * u.deg)
     clusters = link_groups(coords, blend_radius_as)
@@ -449,7 +464,8 @@ def plan_groups(
         if companions and model == "sersic" and seated:
             extra, dropped = _companions_for(
                 seated, members, blend_radius_as=blend_radius_as,
-                flux_ratio=companion_flux_ratio)
+                flux_ratio=companion_flux_ratio,
+                flux_col=COMPANION_BAND_COLUMNS[companion_band])
             members.extend(extra)
             if dropped:
                 notes.append(f"{group_id}: {dropped} companion(s) above the "
@@ -461,11 +477,13 @@ def plan_groups(
         progress(f"  {group_id}: {len(indices)} science + "
                  f"{len(members) - len(indices)} ancillary")
 
+    rule = f"Joint SPHEREx extractions, {blend_radius_as:g}\" linking, {model} model"
+    if companions and model == "sersic":
+        rule += (f", neighbors at {companion_flux_ratio:g} or more of the "
+                 f"target's {companion_band} flux")
     config = {
         "schema_version": 1,
-        "description": description or
-                       f"Joint SPHEREx extractions, {blend_radius_as:g}\" "
-                       f"linking, {model} model",
+        "description": description or rule,
         "data_root": ".",
         "group_dir": "spherex_groups",
         "defaults": {"model": model, "bkg_size": bkg_size,
@@ -498,8 +516,22 @@ def _resolve_member_shape(coord, catalog):
             f"{origin}, sep {separations[nearest]:.2f}\"")
 
 
-def _companions_for(seated, members, *, blend_radius_as, flux_ratio):
-    """Catalog neighbors worth a seat, brightest first.
+def _row_flux(row: pd.Series, flux_col: str) -> float:
+    """A catalog row's flux in one column; a missing or non-finite value reads as 0."""
+    value = row.get(flux_col)
+    flux = float(value) if value is not None else 0.0
+    return flux if np.isfinite(flux) else 0.0
+
+
+def _companions_for(
+        seated: list[tuple],
+        members: list[dict],
+        *,
+        blend_radius_as: float,
+        flux_ratio: float,
+        flux_col: str,
+) -> tuple[list[dict], int]:
+    """Catalog neighbors worth a seat, brightest in flux_col first.
 
     A neighbor already seated as a science member is skipped: the point
     is to seat light that nothing else accounts for.
@@ -507,20 +539,24 @@ def _companions_for(seated, members, *, blend_radius_as, flux_ratio):
     claimed = SkyCoord([m["ra_deg"] for m in members] * u.deg,
                        [m["dec_deg"] for m in members] * u.deg)
     candidates: dict[tuple, dict] = {}
-    for coord, catalog, _label in seated:
+    for coord, catalog, label in seated:
         if catalog is None or not len(catalog):
             continue
+        if flux_col not in catalog.columns:
+            raise ValueError(
+                f"{label}: the scene catalog has no {flux_col} column. A cache "
+                f"written before the scene carried it must be rebuilt (delete "
+                f"Photometry/scene/), or the plan made in another band.")
         rows = SkyCoord(catalog["ra"].to_numpy() * u.deg,
                         catalog["dec"].to_numpy() * u.deg)
         separations = coord.separation(rows).arcsec
-        own = float(catalog.iloc[int(np.argmin(separations))].get("flux_r")
-                    or 0.0)
+        own = _row_flux(catalog.iloc[int(np.argmin(separations))], flux_col)
         floor = abs(own) * flux_ratio
         for i in range(len(catalog)):
             if separations[i] > blend_radius_as:
                 continue
             row = catalog.iloc[i]
-            flux = float(row.get("flux_r") or 0.0)
+            flux = _row_flux(row, flux_col)
             if flux < floor:
                 continue
             here = SkyCoord(float(row["ra"]) * u.deg, float(row["dec"]) * u.deg)
