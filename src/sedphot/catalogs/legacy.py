@@ -3,10 +3,12 @@ legacy.py
 
 Legacy Surveys Tractor Catalog Provider
 ---------------------------------------------------------
-Closest-source photometry from the Legacy Surveys Tractor catalog via the
-NOIRLab Datalab TAP service: optical broadbands plus the unWISE forced
-photometry carried in the same table (the WISE measurement matched to the
-Legacy source model -- distinct provenance from AllWISE).
+Closest-source photometry from the Legacy Surveys Tractor catalog hosted by
+NOIRLab Data Lab: optical broadbands plus the unWISE forced photometry
+carried in the same table (the WISE measurement matched to the Legacy
+source model -- distinct provenance from AllWISE). Every query goes through
+sedphot.datalab, which tries Data Lab's query service and then its TAP
+endpoint.
 
 The data release is selectable: DR10 adds i-band and the southern DECam
 sky; DR9 covers the BASS/MzLS north. The per-band Milky Way transmission
@@ -30,7 +32,7 @@ Column conventions:
     in the mw_transmission column.
 
 Requirements:
-    numpy, pandas, astropy, astroquery
+    numpy, pandas, astropy
 
 Notes:
     Negative Tractor fluxes are legitimate non-detections and are preserved.
@@ -39,17 +41,16 @@ Notes:
 """
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import astropy.units as u
 from astropy.coordinates import SkyCoord, match_coordinates_sky
-from astroquery.utils.tap.core import TapPlus
 
+from ..datalab import run_query
 from ..results import STATUS_NO_MATCH, STATUS_OK, ProviderResult
-from ..retry import retry_transient, with_expanding_radius
+from ..retry import with_expanding_radius
 from ..schema import make_row
 from ..units import (NANOMAGGY_TO_UJY, flux_err_to_mag_err, nanomaggy_to_ujy,
                      ujy_to_mag)
@@ -58,8 +59,6 @@ from ..units import (NANOMAGGY_TO_UJY, flux_err_to_mag_err, nanomaggy_to_ujy,
 # ------------------------------------
 # Constants
 # ------------------------------------
-LEGACY_URL = "https://datalab.noirlab.edu/tap"
-
 # Datalab table and band set per data release. DR10 adds i-band (DECam south);
 # DR9 is the release covering the BASS/MzLS north.
 LEGACY_TABLES = {
@@ -88,7 +87,7 @@ def _columns(band: str) -> tuple[str, str, str]:
 # Query
 # ------------------------------------
 def _query_once(coord: SkyCoord, radius_arcsec: float, *, dr: str, holder: dict) -> list[dict]:
-    """One TAP cone query; closest source; one row per band. [] on no result
+    """One cone query; closest source; one row per band. [] on no result
     or service failure."""
     table = LEGACY_TABLES[dr]
     bands = LEGACY_BANDS[dr]
@@ -108,15 +107,12 @@ def _query_once(coord: SkyCoord, radius_arcsec: float, *, dr: str, holder: dict)
     """
 
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tap = TapPlus(url=LEGACY_URL)
-            job = tap.launch_job(query)
-            result = job.get_results().to_pandas()
+        result, endpoint = run_query(query, f"Legacy {dr.upper()}")
     except Exception as e:
         print(f"  [Legacy] Query error: {e}")
         return []
 
+    holder['endpoint'] = endpoint
     if result.empty:
         return []
 
@@ -206,7 +202,7 @@ def query(coord: SkyCoord, radius_arcsec: float, *,
         return ProviderResult(
             provider='legacy', status=STATUS_OK, rows=rows,
             radius_used=holder.get('radius_used'),
-            meta={'endpoint': LEGACY_URL, 'table': LEGACY_TABLES[dr],
+            meta={'endpoint': holder.get('endpoint'), 'table': LEGACY_TABLES[dr],
                   'brickname': holder.get('brickname'), 'release': holder.get('release')},
         )
     other = 'dr9' if dr == 'dr10' else 'dr10'
@@ -214,7 +210,7 @@ def query(coord: SkyCoord, radius_arcsec: float, *,
         provider='legacy', status=STATUS_NO_MATCH,
         message=f"no {LEGACY_TABLES[dr]} source found; if outside the {dr.upper()} "
                 f"footprint try --legacy-dr {other}",
-        meta={'endpoint': LEGACY_URL, 'table': LEGACY_TABLES[dr]},
+        meta={'endpoint': holder.get('endpoint'), 'table': LEGACY_TABLES[dr]},
     )
 
 
@@ -288,8 +284,8 @@ def query_shape(coord: SkyCoord, radius_arcsec: float = 2.0, *,
     Raises
     ------
     RuntimeError
-        When the TAP service fails after retries. Service failure is kept
-        distinct from no-usable-shape so callers can refuse to substitute a
+        When every Data Lab route fails. Service failure is kept distinct
+        from no-usable-shape so callers can refuse to substitute a
         degenerate image-fit shape for a transient outage.
     """
     table = LEGACY_TABLES[dr]
@@ -303,17 +299,10 @@ def query_shape(coord: SkyCoord, radius_arcsec: float = 2.0, *,
                                  {radius_arcsec / 3600.0:.8f})
     """
 
-    def _run():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tap = TapPlus(url=LEGACY_URL)
-            job = tap.launch_job(query)
-            return job.get_results().to_pandas()
-
     try:
-        result = retry_transient(_run, "Legacy shape TAP")
+        result, _ = run_query(query, "Legacy shape")
     except Exception as e:
-        raise RuntimeError(f"{table} shape query failed after retries: "
+        raise RuntimeError(f"{table} shape query failed on every Data Lab route: "
                            f"{type(e).__name__}: {e}") from e
     if result.empty:
         print(f"  [Legacy shape] no {table} source within {radius_arcsec:.1f}\"")
@@ -414,14 +403,7 @@ def query_scene(
           AND ({floor})
         """
 
-        def _run():
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                tap = TapPlus(url=LEGACY_URL)
-                job = tap.launch_job(query)
-                return job.get_results().to_pandas()
-
-        scene_df = retry_transient(_run, f"Legacy {dr.upper()} scene TAP")
+        scene_df, _ = run_query(query, f"Legacy {dr.upper()} scene")
         if cache is not None:
             # Write, then read back: the network path returns exactly what
             # a later cache hit will return (the CSV round trip normalizes
