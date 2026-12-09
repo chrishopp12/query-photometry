@@ -1,4 +1,5 @@
 """Joint SPHEREx extractions: the upload, the split, and group identity."""
+import dataclasses
 import json
 
 import pandas as pd
@@ -418,6 +419,28 @@ def test_a_disagreeing_shape_echo_writes_no_product(tmp_path, monkeypatch):
     quarantined = list((tmp_path / "groups").glob("*.unverified.csv"))
     assert len(quarantined) == 1
     assert not quarantined[0].with_suffix(".provenance.json").exists()
+
+
+def test_an_unsplittable_result_is_kept_not_discarded(tmp_path, monkeypatch):
+    # Two members within the match radius cannot be told apart in the
+    # result. The job has already run, so its table is kept for
+    # diagnosis, but nothing is written under a product's name.
+    a, b = _pair(tmp_path)
+    b = dataclasses.replace(b, ra_deg=a.ra_deg + 0.5 / 3600, dec_deg=a.dec_deg)
+    frame = _votable_to_flat(_votable([_row(1, a, 3), _row(2, b, 3)]))
+    monkeypatch.setattr(spherex_mod, 'submit_firefly_group',
+                        lambda *args, **kwargs: ("J", "https://uws/J"))
+    monkeypatch.setattr(spherex_mod, '_await_result',
+                        lambda *args, **kwargs: frame)
+
+    result = fetch_group([a, b], group_id="g001",
+                         group_dir=tmp_path / "groups")
+    assert result.status == STATUS_ERROR
+    assert "cannot be told apart" in result.message
+    assert not list(tmp_path.rglob("table_photometry.*.csv"))
+    quarantined = list((tmp_path / "groups").glob("*.unverified.csv"))
+    assert len(quarantined) == 1
+    assert len(pd.read_csv(quarantined[0])) == len(frame)
 
 
 def test_an_unvouched_table_is_refused_not_overwritten(tmp_path, monkeypatch):

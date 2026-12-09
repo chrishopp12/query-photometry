@@ -975,6 +975,18 @@ def verify_group_shapes(block, source, *, rtol=1e-3) -> list[str]:
     return complaints
 
 
+class UnsplitResultError(RuntimeError):
+    """A finished joint job whose rows cannot be assigned to its members.
+
+    Carries the downloaded table, so the caller can keep a job's worth of
+    compute for diagnosis instead of discarding it.
+    """
+
+    def __init__(self, message, frame):
+        super().__init__(message)
+        self.frame = frame
+
+
 def split_group_table(frame, sources, *, tol_arcsec=1.0):
     """Split a joint result into one frame per requested source.
 
@@ -1310,8 +1322,11 @@ def fetch_group_spectrophotometry(sources, bkg_region_size=15,
     frame = _await_result(session, fjob, uws_url, poll=poll, timeout=timeout,
                           log=log, on_job_url=on_job_url,
                           queue_timeout=queue_timeout)
-    blocks, complaints = split_group_table(frame, sources,
-                                           tol_arcsec=tol_arcsec)
+    try:
+        blocks, complaints = split_group_table(frame, sources,
+                                               tol_arcsec=tol_arcsec)
+    except RuntimeError as e:
+        raise UnsplitResultError(str(e), frame) from e
     log(f"split into {len(blocks)} source table(s): "
         + ", ".join(f"{k} ({len(v)} rows)" for k, v in blocks.items()))
     return blocks, frame, complaints
@@ -1973,9 +1988,18 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
     except Exception as e:
         print(f"  [spherex] group {group_id} fetch failed: "
               f"{type(e).__name__}: {e}")
+        kept = ""
+        if isinstance(e, UnsplitResultError) and group_dir is not None:
+            # The job ran; its table is kept, but not under a product's name
+            quarantine = (Path(group_dir)
+                          / f"joint_photometry.{tag}.unverified.csv")
+            e.frame.to_csv(quarantine, index=False)
+            kept = (f"; raw table kept for diagnosis (no sidecar, not a "
+                    f"product): {quarantine}")
+            print(f"  [spherex] {kept[2:]}")
         print(f"  [spherex] {MANUAL_RECIPE}")
         return ProviderResult(provider='spherex', status=STATUS_ERROR,
-                              message=f"{type(e).__name__}: {e}; "
+                              message=f"{type(e).__name__}: {e}{kept}; "
                                       f"{MANUAL_RECIPE}")
 
     if echo:
