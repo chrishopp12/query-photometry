@@ -283,14 +283,19 @@ bias for extended sources -- with the shape resolved in order:
    `--model psf`.
 
 The shape's origin is recorded in the sidecar's model block. Every distinct
-extraction configuration (model + shape + background region + MJD window)
-owns its own `table_photometry.<model>-<hash6>.csv`, indexed in
+extraction configuration (model + shape + background region + MJD window,
+and the deep-field images when used) owns its own
+`table_photometry.<model>-<hash6>.csv`, indexed in
 `extractions.json`, so PSF and Sersic runs coexist without manual renames.
 Re-requesting a configuration already on disk reuses it, provided the table's
 own sidecar records that same configuration; a table no sidecar vouches for
 is neither reused nor overwritten. Move a table aside deliberately to force a
-re-fetch. `--mjd-range` restricts the job to a known-good visit window. The
-verb exits nonzero when the fetch fails, so shell chains can trust `$?`.
+re-fetch. `--mjd-range` restricts the job to a known-good visit window, and
+`--use-deep` adds the deep-field images: near the ecliptic poles a position
+then has thousands of images and a job runs for hours, so raise `--timeout`.
+The current tool ignores `--bkg-size`; sedphot still records it, so existing
+tables keep their names. The verb exits nonzero when the fetch fails, so shell
+chains can trust `$?`.
 
 ### Blended neighbors: joint extraction
 
@@ -312,6 +317,12 @@ a human reviews it, execution runs it. Planning works offline from each
 field's cached Tractor scene catalog. A neighbor rides along when its flux is
 at least `--companion-flux-ratio` of the target's, compared in r by default or
 in W1 with `--companion-band W1`; W1 lies inside SPHEREx's wavelength range.
+`--companion-radius` sets how far from a target a neighbor may sit (the blend
+radius by default). The tool fits each source in an 11x11-pixel window with a
+free constant background, so a bright source left out of the request but
+inside a target's window is partly absorbed into that background and lowers
+the target's flux: list every neighbor bright enough to matter out to about
+60".
 
 Each member is `science` (its spectrum is a product, and lands in its own
 galaxy directory exactly where a single-position extraction would) or
@@ -319,9 +330,14 @@ galaxy directory exactly where a single-position extraction would) or
 group). So a joint job still leaves one table per galaxy, and nothing
 downstream has to know a joint fit happened.
 
-Three constraints are worth knowing before planning. A job takes at most 20
-sources -- the tool keeps the first 20 rows of an uploaded list and drops the
-rest *without an error*, so a larger group is refused here. A job is
+Three constraints are worth knowing before planning. A request states how
+many rows of its uploaded list the tool reads, and the tool drops the rest
+*without an error*. IRSA's web page always sends 20, and so does sedphot
+unless the plan raises it (`--max-sources`, recorded as `defaults.max_sources`);
+a job then states its exact size, and a group over the config's limit is
+refused here. A 30-source job ran in the time of a single source, since a
+job's cost is mostly the images it reads; tell IRSA before running large jobs
+at scale. A job is
 point-source or elliptical as a whole, so a point-like member of a Sersic job
 rides at a sub-threshold radius, which the tool reads as a point source. And
 the tool does not validate an uploaded shape at all: it attempts the fit and

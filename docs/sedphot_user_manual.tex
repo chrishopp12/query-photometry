@@ -929,14 +929,24 @@ Each galaxy ends up with one SPHEREx table in its own directory, named with
 a \texttt{joint-} tag so it sits alongside any single-position table rather
 than replacing it. Nothing downstream needs to know a joint fit happened.
 
-\begin{warnbox}[Twenty sources per job --- and no warning past that]
-The IRSA tool takes the first twenty rows of an uploaded list and
-\textbf{silently discards the rest}. \texttt{sedphot} refuses a larger group
-rather than letting that happen, and says which neighbors it dropped when
-planning hits the limit. It also checks every shape against the tool's
+\begin{warnbox}[A job reads only the rows it asks for --- and no warning past that]
+Each request tells the IRSA tool how many rows of the uploaded list to read,
+and the tool \textbf{silently discards the rest}. IRSA's web page always asks
+for twenty, and so does \texttt{sedphot} unless the plan raises the limit
+(\texttt{-{}-max-sources}); a job then asks for exactly its own size.
+\texttt{sedphot} refuses a group over the limit rather than letting rows
+vanish, and says which neighbors it dropped when planning hits the limit. It also checks every shape against the tool's
 stated limits before submitting, because the tool does not check uploaded
 shapes at all --- it will happily fit an impossible galaxy and hand you a
 table that looks perfectly normal.
+\end{warnbox}
+
+\begin{warnbox}[A bright neighbor you leave out still counts]
+The tool fits each source in an 11$\times$11-pixel window (about 68\,arcsec
+on a side) with a free constant background. A bright source that is not in
+your list but falls inside a target's window is partly absorbed into that
+background, which lowers the target's flux. List every neighbor bright
+enough to matter out to about 60\,arcsec (\texttt{-{}-companion-radius}).
 \end{warnbox}
 
 If you interrupt a sweep, just run it again: a group whose galaxies already
@@ -1199,11 +1209,14 @@ them.
 -{}-sersic-\newline seeing & arcsec & PSF full width at half maximum of the
   shape-fit band. & a typical value for that survey, not a measured
   one \\[2pt]
--{}-bkg-size & pixels & Size of the tool's background-estimation region. &
-  15 \\[2pt]
+-{}-bkg-size & pixels & Size of the tool's background-estimation region.
+  The current tool ignores it. & 15 \\[2pt]
 -{}-mjd-range & 2 numbers & Restrict to visits inside this MJD window.
   This is IRSA's documented workaround for epochs whose metadata breaks
   the job. & none \\[2pt]
+-{}-use-deep & (switch) & Include the deep-field images. Near the ecliptic
+  poles a position then has thousands of images and a job runs for hours,
+  so raise \texttt{-{}-timeout}. & off \\[2pt]
 -{}-poll & seconds & How often to ask IRSA whether the job is done. & 5 \\[2pt]
 -{}-timeout & seconds & Give up on a job that is still \emph{running}
   after this long. & 10800 (3 h) \\[2pt]
@@ -1425,7 +1438,16 @@ flags (the plan decides those), plus:
 -{}-companion-band & \texttt{r} or \texttt{W1} & Band that brightness is
   compared in. W1 lies inside SPHEREx's wavelength range, so it ranks
   neighbors by the light SPHEREx records. & \texttt{r} \\[2pt]
--{}-bkg-size & pixels & Background region recorded in the config. & 15 \\[2pt]
+-{}-companion-\newline radius & arcsec & How far from a target a neighbor may sit
+  and still be added. The tool fits each source in an 11$\times$11-pixel
+  window, so neighbors up to about 60\,arcsec away share it. Must fit inside
+  \texttt{-{}-cutout-size}. & the blend radius \\[2pt]
+-{}-max-sources & number & Largest job, targets and neighbors together,
+  recorded in the config. & 20 \\[2pt]
+-{}-use-deep & (switch) & Include the deep-field images in every job,
+  recorded in the config. & off \\[2pt]
+-{}-bkg-size & pixels & Background region recorded in the config. The
+  current tool ignores it. & 15 \\[2pt]
 -{}-mjd-range & two numbers & Visit window recorded in the config. & none \\[2pt]
 -{}-cutout-size & arcsec & Stamp width the scene catalogs were cached at. &
   120 \\[2pt]

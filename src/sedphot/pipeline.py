@@ -741,6 +741,7 @@ def run_spherex(
         cutout_arcsec: float = 120.0,
         legacy_dr: str = LEGACY_DR_DEFAULT,
         target_name: str | None = None,
+        use_deep: bool = False,
 ):
     """Fetch the raw SPHEREx spectrophotometry table for the target.
 
@@ -766,8 +767,8 @@ def run_spherex(
     sersic_seeing : float, optional
         PSF FWHM of the shape-fit band (see run_measure).
     bkg_size : float
-        The IRSA forced-photometry tool's BKG_REGION_SIZE, in pixels.
-        [default: 15]
+        The IRSA forced-photometry tool's BKG_REGION_SIZE, in pixels; the
+        current tool ignores it. [default: 15]
     mjd_range : [float, float], optional
         Restrict to visits in this MJD window (the IRSA workaround for
         broken-metadata epochs).
@@ -863,7 +864,8 @@ def run_spherex(
                                mjd_range=tuple(mjd_range) if mjd_range else None,
                                poll=poll, timeout=timeout,
                                shape_origin=shape_origin,
-                               label=label, target_name=target_name)
+                               label=label, target_name=target_name,
+                               use_deep=use_deep)
     print(f"\n  spherex {result.status}: {result.message}")
     return result
 

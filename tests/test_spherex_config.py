@@ -1,5 +1,6 @@
 """SPHEREx extraction configs: tagged tables coexist, reuse is idempotent."""
 import json
+from pathlib import Path
 
 import pandas as pd
 from astropy.coordinates import SkyCoord
@@ -48,9 +49,11 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(spherex_mod, 'fetch_spectrophotometry', explode)
 
 
-def _fake_network(monkeypatch, n_rows=5):
+def _fake_network(monkeypatch, n_rows=5, calls=None):
     def fake(ra, dec, *, model=None, bkg_region_size=15, mjd_range=None,
-             out_csv=None, poll=5, timeout=3600):
+             out_csv=None, poll=5, timeout=3600, use_deep=False):
+        if calls is not None:
+            calls.append({"use_deep": use_deep})
         df = pd.DataFrame({'flux': range(n_rows)})
         if out_csv:
             df.to_csv(out_csv, index=False)
@@ -407,3 +410,34 @@ def test_uws_error_detail_survives_an_unreachable_service():
             raise requests_mod.exceptions.ReadTimeout("no route")
 
     assert uws_error_detail(_Dead(), UWS_URL) is None
+
+
+# ------------------------------------
+# Deep-field images
+# ------------------------------------
+def test_deep_images_enter_the_identity_only_when_used():
+    plain = extraction_tag(SHAPE, 15, MJD)
+    assert extraction_tag(SHAPE, 15, MJD, use_deep=False) == plain
+    assert extraction_tag(SHAPE, 15, MJD, use_deep=True) != plain
+    assert "use_deep" not in config_payload(SHAPE, 15, MJD)
+    assert config_payload(SHAPE, 15, MJD, use_deep=True)["use_deep"] is True
+
+
+def test_a_deep_fetch_is_its_own_extraction(monkeypatch, tmp_path):
+    calls = []
+    _fake_network(monkeypatch, calls=calls)
+    plain = fetch(COORD, out_dir=tmp_path, model=SHAPE, mjd_range=MJD)
+    deep = fetch(COORD, out_dir=tmp_path, model=SHAPE, mjd_range=MJD,
+                 use_deep=True)
+    assert [c["use_deep"] for c in calls] == [False, True]
+    assert deep.meta["tag"] != plain.meta["tag"]
+    sidecar = json.loads(Path(deep.meta["path"]).with_suffix(
+        ".provenance.json").read_text())
+    assert sidecar["use_deep"] is True
+
+    # A deep request reuses the deep table, never the plain one.
+    _no_network(monkeypatch)
+    again = fetch(COORD, out_dir=tmp_path, model=SHAPE, mjd_range=MJD,
+                  use_deep=True)
+    assert again.meta["reused"] is True
+    assert again.meta["tag"] == deep.meta["tag"]

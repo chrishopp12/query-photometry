@@ -428,9 +428,94 @@ def test_the_neighbor_floor_follows_the_chosen_band(monkeypatch):
 def test_a_w1_plan_refuses_a_scene_without_w1(monkeypatch):
     targets = [{"name": "a", "label": "a", "ra_deg": 217.0, "dec_deg": 57.0,
                 "dir": "Galaxies/a"}]
-    _fake_catalog(monkeypatch, _scene([[217.0, 57.0, "SER", 4.0, 3.0, 0.1, 0.0, 100.0]]))
+    _fake_catalog(monkeypatch, _scene([_TARGET_ROW]))
     with pytest.raises(ValueError, match="flux_w1"):
         plan_groups(targets, companion_band="W1", progress=lambda m: None)
     with pytest.raises(ValueError, match="companion band"):
         plan_groups(targets, companion_band="z", progress=lambda m: None)
 
+
+# ------------------------------------
+# Job size, deep-field images and companion reach
+# ------------------------------------
+def test_a_config_may_raise_the_seat_cap(tmp_path):
+    members = [_member(f"s{i}", 217.0 + i * 0.01, 57.0)
+               for i in range(GROUP_SOURCES_MAX + 5)]
+    config = _config([{"id": "g001", "members": members}])
+    config["defaults"]["max_sources"] = GROUP_SOURCES_MAX + 10
+    loaded = load_config(_write(tmp_path, config))
+    assert len(sources_for(loaded["groups"][0], loaded)) == GROUP_SOURCES_MAX + 5
+
+
+@pytest.mark.parametrize("key, value", [("max_sources", 0), ("max_sources", 2.5),
+                                        ("max_sources", True), ("use_deep", "yes")])
+def test_malformed_job_settings_are_refused(tmp_path, key, value):
+    config = _config()
+    config["defaults"][key] = value
+    with pytest.raises(ValueError, match=key):
+        load_config(_write(tmp_path, config))
+
+
+def test_the_sweep_passes_the_job_settings(tmp_path, monkeypatch):
+    seen = []
+
+    def fake(sources, *, group_id, **kwargs):
+        seen.append(kwargs)
+        return ProviderResult(provider='spherex', status=STATUS_OK, message="done",
+                              meta={'tag': 'joint-sersic-aaa', 'group_id': group_id})
+    monkeypatch.setattr(groups_mod, 'fetch_group', fake)
+    config = _config()
+    config["defaults"].update({"max_sources": 40, "use_deep": True})
+    run_config(load_config(_write(tmp_path, config)),
+               report_path=tmp_path / "report.csv", progress=lambda m: None)
+    assert seen[0]["max_sources"] == 40 and seen[0]["use_deep"] is True
+
+
+_TARGET_ROW = [217.0, 57.0, "SER", 4.0, 3.0, 0.1, 0.0, 100.0]
+
+
+def _one_target():
+    return [{"name": "a", "label": "a", "ra_deg": 217.0, "dec_deg": 57.0,
+             "dir": "Galaxies/a"}]
+
+
+def test_companions_reach_past_the_link_radius(monkeypatch):
+    _fake_catalog(monkeypatch, _scene([
+        [217.0, 57.0, "SER", 4.0, 3.0, 0.1, 0.0, 100.0],              # a itself
+        [217.0, 57.0 + 40 / 3600, "DEV", 4.0, 1.5, 0.0, 0.0, 50.0],   # 40" away
+    ]))
+    near = plan_groups(_one_target(), blend_radius_as=20.0, progress=lambda m: None)
+    far = plan_groups(_one_target(), blend_radius_as=20.0, companion_radius_as=60.0,
+                      progress=lambda m: None)
+    assert len(near["groups"][0]["members"]) == 1
+    assert len(far["groups"][0]["members"]) == 2
+    assert 'within 60"' in far["description"]
+
+
+def test_a_companion_radius_past_the_cutout_is_refused(monkeypatch):
+    _fake_catalog(monkeypatch, _scene([_TARGET_ROW]))
+    with pytest.raises(ValueError, match="cutout"):
+        plan_groups(_one_target(), companion_radius_as=70.0, cutout_arcsec=120.0,
+                    progress=lambda m: None)
+
+
+def test_a_plan_records_its_job_settings(monkeypatch):
+    _fake_catalog(monkeypatch, _scene([_TARGET_ROW]))
+    plain = plan_groups(_one_target(), progress=lambda m: None)
+    assert "max_sources" not in plain["defaults"]
+    assert "use_deep" not in plain["defaults"]
+    raised = plan_groups(_one_target(), max_sources=200, use_deep=True,
+                         progress=lambda m: None)
+    assert raised["defaults"]["max_sources"] == 200
+    assert raised["defaults"]["use_deep"] is True
+
+
+def test_the_seat_cap_follows_max_sources(monkeypatch):
+    rows = [[217.0, 57.0, "SER", 4.0, 3.0, 0.1, 0.0, 100.0]]
+    rows += [[217.0 + 0.001 * (i + 1), 57.0, "SER", 2.0, 2.0, 0.0, 0.0, 50.0]
+             for i in range(GROUP_SOURCES_MAX + 5)]
+    _fake_catalog(monkeypatch, _scene(rows))
+    config = plan_groups(_one_target(), max_sources=GROUP_SOURCES_MAX + 10,
+                         progress=lambda m: None)
+    assert len(config["groups"][0]["members"]) > GROUP_SOURCES_MAX
+    assert "planning_notes" not in config
