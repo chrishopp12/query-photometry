@@ -46,6 +46,15 @@ Notes:
     IRSA-documented workaround is restricting to a known-good MJD window
     (mjd_range).
 
+    The current tool ignores the background-region setting (the same job
+    at 9, 15 and 25 pixels returns identical tables): each source is fit
+    in an 11x11-pixel window with a free constant background, after an
+    image-wide background is subtracted. sedphot still sends the setting
+    and keeps it in the extraction identity, so existing tables keep their
+    names. Only the sources in the request are modeled; a source left out
+    but inside a member's window is partly absorbed into that window's
+    background. Deep-field images are included only on request (use_deep).
+
     Because a written table is never overwritten, a wrong source model is
     permanent: an extraction runs only on a shape that was asked for
     explicitly or looked up successfully, never on a substituted one.
@@ -114,9 +123,12 @@ SPHEREX_N_MIN = 0.5    # below this the tool is outside its tested range
 SPHEREX_POINT_SOURCE_REFF = 1.0    # arcsec
 SPHEREX_REFF_MAX = 20.0            # arcsec; the tool's stated upper bound
 
-# Sources per joint job. The tool takes the first this many rows of an
-# uploaded list and DISCARDS the rest without an error, so a longer list
-# is a silent truncation rather than a refusal.
+# Default number of sources per joint job. A request states how many
+# rows of the uploaded list the tool reads (uploadRowsMax), and the tool
+# DISCARDS any rows beyond that without an error, so a longer list is a
+# silent truncation rather than a refusal. IRSA's web page always sends
+# 20. The service reads as many rows as the request states, so a caller
+# may set a larger limit; the request then states the job's exact size.
 GROUP_SOURCES_MAX = 20
 
 # Firefly ServerRequest keys. A single-position request carries the
@@ -314,17 +326,20 @@ def _table_id() -> str:
     return "Spec-photo-tbl-" + secrets.token_hex(4)
 
 
-def _base_request(bkg_region_size, mjd_range, tbl_id, job_id, ff_session_id):
+def _base_request(bkg_region_size, mjd_range, tbl_id, job_id, ff_session_id,
+                  use_deep=False):
     """The half of the ServerRequest that a single and a joint job share.
 
-    Everything here applies to the whole job: the background region and
-    the visit window are one setting per job, not per source.
+    Everything here applies to the whole job: the background region, the
+    visit window and the deep-field images are one setting per job, not
+    per source.
     """
     tbl_id = tbl_id or _table_id()
     req = {
         "id": "SpectrophotometryProcessor",
         # The backend validates this as an INTEGER in pixels ('15.0' is
-        # rejected with "Command line validation error").
+        # rejected with "Command line validation error"). The current tool
+        # does not use the value (see the module notes).
         "bgEstimationRegion": str(int(round(float(bkg_region_size)))),
         "exposureTimeMode": "mjd",
         "startIdx": 0,
@@ -336,6 +351,10 @@ def _base_request(bkg_region_size, mjd_range, tbl_id, job_id, ff_session_id):
         start, end = sorted(float(v) for v in mjd_range)
         req["startTime"] = f"{start:.7f}".rstrip('0').rstrip('.')
         req["endTime"] = f"{end:.7f}".rstrip('0').rstrip('.')
+    if use_deep:
+        # The tool's "Include deep-field images" option; its help warns
+        # that deep-field jobs take considerably longer.
+        req["useDeep"] = "true"
     if job_id:
         req["META_INFO"]["jobId"] = job_id
     if ff_session_id:
@@ -345,7 +364,7 @@ def _base_request(bkg_region_size, mjd_range, tbl_id, job_id, ff_session_id):
 
 def build_server_request(ra, dec, model=None, bkg_region_size=15,
                          mjd_range=None, tbl_id=None, job_id=None,
-                         ff_session_id=None):
+                         ff_session_id=None, use_deep=False):
     """Build the Firefly ServerRequest dict for one position.
 
     Parameters
@@ -366,6 +385,8 @@ def build_server_request(ra, dec, model=None, bkg_region_size=15,
         workaround is a cut to a known-good MJD window.
     tbl_id, job_id, ff_session_id : str, optional
         Firefly bookkeeping; tbl_id is generated when not given.
+    use_deep : bool
+        Include the deep-field images. [default: False]
 
     Returns
     -------
@@ -373,7 +394,7 @@ def build_server_request(ra, dec, model=None, bkg_region_size=15,
         ServerRequest payload for the CmdSrv tableSearch command.
     """
     req = _base_request(bkg_region_size, mjd_range, tbl_id, job_id,
-                        ff_session_id)
+                        ff_session_id, use_deep=use_deep)
     req[FF_MODE_KEY] = FF_MODE_SINGLE
     req["UserTargetWorldPt"] = f"{ra};{dec};EQ_J2000"
     if model is not None:
@@ -391,7 +412,8 @@ def build_server_request(ra, dec, model=None, bkg_region_size=15,
 
 def build_group_request(server_file, *, sersic, bkg_region_size=15,
                         mjd_range=None, tbl_id=None, job_id=None,
-                        ff_session_id=None):
+                        ff_session_id=None, max_rows=GROUP_SOURCES_MAX,
+                        use_deep=False):
     """Build the ServerRequest for a joint extraction over an uploaded list.
 
     The position and the shape are named by COLUMN rather than carried as
@@ -412,6 +434,11 @@ def build_group_request(server_file, *, sersic, bkg_region_size=15,
         Restrict to visits in this MJD window.
     tbl_id, job_id, ff_session_id : str, optional
         Firefly bookkeeping; tbl_id is generated when not given.
+    max_rows : int
+        Rows of the uploaded table the tool reads; rows beyond it are
+        dropped without an error. [default: GROUP_SOURCES_MAX]
+    use_deep : bool
+        Include the deep-field images. [default: False]
 
     Returns
     -------
@@ -419,13 +446,12 @@ def build_group_request(server_file, *, sersic, bkg_region_size=15,
         ServerRequest payload for the CmdSrv tableSearch command.
     """
     req = _base_request(bkg_region_size, mjd_range, tbl_id, job_id,
-                        ff_session_id)
+                        ff_session_id, use_deep=use_deep)
     req.update({
         FF_MODE_KEY: FF_MODE_UPLOAD,
         "uploadFile": server_file,
-        # The tool takes this many rows and drops the rest silently; the
-        # request states the cap the caller was held to.
-        "uploadRowsMax": GROUP_SOURCES_MAX,
+        # The tool reads this many rows and drops the rest silently.
+        "uploadRowsMax": int(max_rows),
         "uploadCenterLonColumns": UPLOAD_COL_RA,
         "uploadCenterLatColumns": UPLOAD_COL_DEC,
         "nameColumn": UPLOAD_COL_LABEL,
@@ -441,16 +467,18 @@ def build_group_request(server_file, *, sersic, bkg_region_size=15,
     return req
 
 
-def build_upload_frame(sources: list[GroupSource]) -> pd.DataFrame:
+def build_upload_frame(sources: list[GroupSource], *,
+                       max_sources: int = GROUP_SOURCES_MAX) -> pd.DataFrame:
     """The target table a joint job uploads.
 
-    One row per source, in the order given -- the tool keeps the first
-    GROUP_SOURCES_MAX rows, so order is what survives truncation.
+    One row per source, in the order given.
 
     Parameters
     ----------
     sources : list of GroupSource
         Members of the group. Either all carry a model or none does.
+    max_sources : int
+        Largest group this job may upload. [default: GROUP_SOURCES_MAX]
 
     Returns
     -------
@@ -465,10 +493,9 @@ def build_upload_frame(sources: list[GroupSource]) -> pd.DataFrame:
     """
     if not sources:
         raise ValueError("a group needs at least one source")
-    if len(sources) > GROUP_SOURCES_MAX:
+    if len(sources) > max_sources:
         raise ValueError(
-            f"{len(sources)} sources exceeds the tool's {GROUP_SOURCES_MAX} "
-            f"per job; the extra rows would be dropped without an error")
+            f"{len(sources)} sources exceeds this job's limit of {max_sources}")
     labels = [s.label for s in sources]
     duplicated = sorted({x for x in labels if labels.count(x) > 1})
     if duplicated:
@@ -640,7 +667,7 @@ def submit_request(session, req):
 
 
 def submit_firefly(session, ra, dec, model=None, bkg_region_size=15,
-                   mjd_range=None, ff_session_id=None):
+                   mjd_range=None, ff_session_id=None, use_deep=False):
     """Submit a single-position spectrophotometry job.
 
     Returns
@@ -649,11 +676,12 @@ def submit_firefly(session, ra, dec, model=None, bkg_region_size=15,
     """
     return submit_request(session, build_server_request(
         ra, dec, model=model, bkg_region_size=bkg_region_size,
-        mjd_range=mjd_range, ff_session_id=ff_session_id))
+        mjd_range=mjd_range, ff_session_id=ff_session_id, use_deep=use_deep))
 
 
 def submit_firefly_group(session, sources, bkg_region_size=15,
-                         mjd_range=None, ff_session_id=None):
+                         mjd_range=None, ff_session_id=None,
+                         max_sources=GROUP_SOURCES_MAX, use_deep=False):
     """Upload a group's target table and submit the joint job.
 
     Parameters
@@ -668,17 +696,22 @@ def submit_firefly_group(session, sources, bkg_region_size=15,
         Restrict to visits in this MJD window.
     ff_session_id : str, optional
         Explicit Firefly session id.
+    max_sources : int
+        Largest group this job may upload. [default: GROUP_SOURCES_MAX]
+    use_deep : bool
+        Include the deep-field images. [default: False]
 
     Returns
     -------
     firefly_job_id, uws_url : see submit_request.
     """
-    frame = build_upload_frame(sources)
+    frame = build_upload_frame(sources, max_sources=max_sources)
     server_file = upload_table(session, frame)
     return submit_request(session, build_group_request(
         server_file, sersic=sources[0].model is not None,
         bkg_region_size=bkg_region_size, mjd_range=mjd_range,
-        ff_session_id=ff_session_id))
+        ff_session_id=ff_session_id, max_rows=len(sources),
+        use_deep=use_deep))
 
 
 def firefly_status(session, firefly_job_id):
@@ -1066,7 +1099,7 @@ def fetch_spectrophotometry(ra, dec, model=None, bkg_region_size=15,
                             mjd_range=None, out_csv=None, session=None,
                             ff_session_id=None, poll=5, timeout=10800,
                             verbose=True, on_job_url=None,
-                            queue_timeout=QUEUE_TIMEOUT):
+                            queue_timeout=QUEUE_TIMEOUT, use_deep=False):
     """End-to-end: submit -> wait -> download the per-exposure table.
 
     Parameters
@@ -1097,6 +1130,8 @@ def fetch_spectrophotometry(ra, dec, model=None, bkg_region_size=15,
         Called with the UWS job URL as soon as it exists, before the
         wait, so a crashed run can be resumed against a job that is
         still executing server-side.
+    use_deep : bool
+        Include the deep-field images. [default: False]
 
     Returns
     -------
@@ -1112,7 +1147,8 @@ def fetch_spectrophotometry(ra, dec, model=None, bkg_region_size=15,
     fjob, uws_url = submit_firefly(session, ra, dec, model=model,
                                    bkg_region_size=bkg_region_size,
                                    mjd_range=mjd_range,
-                                   ff_session_id=ff_session_id)
+                                   ff_session_id=ff_session_id,
+                                   use_deep=use_deep)
     log("submitted; firefly job", fjob)
     df = _await_result(session, fjob, uws_url, poll=poll, timeout=timeout,
                        log=log, on_job_url=on_job_url,
@@ -1179,7 +1215,9 @@ def fetch_group_spectrophotometry(sources, bkg_region_size=15,
                                   ff_session_id=None, poll=5, timeout=10800,
                                   verbose=True, on_job_url=None,
                                   tol_arcsec=1.0,
-                                  queue_timeout=QUEUE_TIMEOUT):
+                                  queue_timeout=QUEUE_TIMEOUT,
+                                  max_sources=GROUP_SOURCES_MAX,
+                                  use_deep=False):
     """End-to-end joint extraction: upload -> submit -> wait -> split.
 
     Every member is fit simultaneously, so each member's flux depends on
@@ -1191,7 +1229,7 @@ def fetch_group_spectrophotometry(sources, bkg_region_size=15,
     Parameters
     ----------
     sources : list of GroupSource
-        Members to fit together, at most GROUP_SOURCES_MAX.
+        Members to fit together, at most max_sources.
     bkg_region_size : float
         Background estimation region, pixels; one value for the job.
         [default: 15]
@@ -1214,6 +1252,10 @@ def fetch_group_spectrophotometry(sources, bkg_region_size=15,
     tol_arcsec : float
         Position match radius for attributing rows to members.
         [default: 1.0]
+    max_sources : int
+        Largest group this job may upload. [default: GROUP_SOURCES_MAX]
+    use_deep : bool
+        Include the deep-field images. [default: False]
 
     Returns
     -------
@@ -1232,7 +1274,8 @@ def fetch_group_spectrophotometry(sources, bkg_region_size=15,
 
     fjob, uws_url = submit_firefly_group(
         session, sources, bkg_region_size=bkg_region_size,
-        mjd_range=mjd_range, ff_session_id=ff_session_id)
+        mjd_range=mjd_range, ff_session_id=ff_session_id,
+        max_sources=max_sources, use_deep=use_deep)
     log(f"submitted {len(sources)} source(s); firefly job {fjob}")
     frame = _await_result(session, fjob, uws_url, poll=poll, timeout=timeout,
                           log=log, on_job_url=on_job_url,
@@ -1293,13 +1336,15 @@ def _canon(value: float) -> float:
 
 
 def config_payload(model: Sersic | None, bkg_region_size: float = 15,
-                   mjd_range=None) -> dict:
+                   mjd_range=None, use_deep: bool = False) -> dict:
     """The extraction-defining parameters, canonically normalized.
 
     Everything that changes what the tool computes belongs here (source
-    model, background region, visit window); provenance-only detail (shape
-    origin, fetch date) does not -- the same numeric shape from Tractor or
-    from a hand-typed --sersic-params is the same extraction.
+    model, background region, visit window, deep-field images); provenance-
+    only detail (shape origin, fetch date) does not -- the same numeric
+    shape from Tractor or from a hand-typed --sersic-params is the same
+    extraction. The deep-field images enter only when used, so every
+    extraction made without them keeps its tag.
     """
     if model is None:
         model_payload: str | dict = "psf"
@@ -1311,12 +1356,15 @@ def config_payload(model: Sersic | None, bkg_region_size: float = 15,
             "pa_deg": _canon(model.pa_deg),
             "reff_arcsec": _canon(model.reff_arcsec),
         }
-    return {
+    payload = {
         "model": model_payload,
         "bkg_region_size_px": int(round(float(bkg_region_size))),
         "mjd_range": ([_canon(v) for v in sorted(float(x) for x in mjd_range)]
                       if mjd_range else None),
     }
+    if use_deep:
+        payload["use_deep"] = True
+    return payload
 
 
 def _member_payload(source: GroupSource) -> dict:
@@ -1343,7 +1391,7 @@ def _member_payload(source: GroupSource) -> dict:
 
 def group_config_payload(sources: list[GroupSource],
                          bkg_region_size: float = 15,
-                         mjd_range=None) -> dict:
+                         mjd_range=None, use_deep: bool = False) -> dict:
     """The parameters defining a JOINT extraction, canonically normalized.
 
     The whole membership is in here, because a joint fit divides the
@@ -1352,7 +1400,7 @@ def group_config_payload(sources: list[GroupSource],
     tag or be reused for one another. Members are sorted by position so
     the identity does not depend on upload order.
     """
-    return {
+    payload = {
         "joint": True,
         "members": sorted((_member_payload(s) for s in sources),
                           key=lambda m: (m["ra_deg"], m["dec_deg"])),
@@ -1360,6 +1408,9 @@ def group_config_payload(sources: list[GroupSource],
         "mjd_range": ([_canon(v) for v in sorted(float(x) for x in mjd_range)]
                       if mjd_range else None),
     }
+    if use_deep:
+        payload["use_deep"] = True
+    return payload
 
 
 def _tag_for(payload: dict, kind: str) -> str:
@@ -1369,15 +1420,15 @@ def _tag_for(payload: dict, kind: str) -> str:
 
 
 def extraction_tag(model: Sersic | None, bkg_region_size: float = 15,
-                   mjd_range=None) -> str:
+                   mjd_range=None, use_deep: bool = False) -> str:
     """Deterministic '<model>-<hash6>' tag naming one configuration."""
-    return _tag_for(config_payload(model, bkg_region_size, mjd_range),
+    return _tag_for(config_payload(model, bkg_region_size, mjd_range, use_deep),
                     "psf" if model is None else "sersic")
 
 
 def group_extraction_tag(sources: list[GroupSource],
                          bkg_region_size: float = 15,
-                         mjd_range=None) -> str:
+                         mjd_range=None, use_deep: bool = False) -> str:
     """Deterministic 'joint-<model>-<hash6>' tag naming one joint job.
 
     The 'joint' token leads so a glob written for solo tables
@@ -1386,7 +1437,8 @@ def group_extraction_tag(sources: list[GroupSource],
     deliberately rather than by whichever the filesystem offers first.
     """
     kind = "psf" if sources[0].model is None else "sersic"
-    return _tag_for(group_config_payload(sources, bkg_region_size, mjd_range),
+    return _tag_for(group_config_payload(sources, bkg_region_size, mjd_range,
+                                         use_deep),
                     f"{GROUP_TAG_PREFIX}-{kind}")
 
 
@@ -1433,7 +1485,7 @@ def _sidecar_payload(sidecar: dict) -> dict | None:
                 return None
         try:
             mjd = sidecar.get("mjd_range")
-            return {
+            payload = {
                 "joint": True,
                 "members": sorted(rebuilt,
                                   key=lambda m: (m["ra_deg"], m["dec_deg"])),
@@ -1444,13 +1496,16 @@ def _sidecar_payload(sidecar: dict) -> dict | None:
             }
         except (KeyError, TypeError, ValueError):
             return None
+        if sidecar.get("use_deep"):
+            payload["use_deep"] = True
+        return payload
 
     model_payload = _model_payload_from_record(sidecar.get("model"))
     if model_payload is None:
         return None
     try:
         mjd = sidecar.get("mjd_range")
-        return {
+        payload = {
             "model": model_payload,
             "bkg_region_size_px": int(round(float(sidecar["bkg_region_size_px"]))),
             "mjd_range": ([_canon(v) for v in sorted(float(x) for x in mjd)]
@@ -1458,6 +1513,9 @@ def _sidecar_payload(sidecar: dict) -> dict | None:
         }
     except (KeyError, TypeError, ValueError):
         return None
+    if sidecar.get("use_deep"):
+        payload["use_deep"] = True
+    return payload
 
 
 def _records_config(table_path: Path, payload: dict) -> bool:
@@ -1570,7 +1628,8 @@ def fetch(coord, *, out_dir, model: Sersic | None = None,
           poll: float = 5, timeout: float = 10800,
           shape_origin: str | None = None,
           label: str | None = None,
-          target_name: str | None = None) -> ProviderResult:
+          target_name: str | None = None,
+          use_deep: bool = False) -> ProviderResult:
     """Fetch the raw SPHEREx table for ONE extraction configuration.
 
     Each distinct configuration (source model + background region + MJD
@@ -1612,6 +1671,9 @@ def fetch(coord, *, out_dir, model: Sersic | None = None,
         The IRSA request itself takes only a position -- its name box is a
         resolver input, and sedphot resolves upstream -- so neither reaches
         the query.
+    use_deep : bool
+        Include the deep-field images; part of the extraction identity.
+        [default: False]
 
     Returns
     -------
@@ -1628,8 +1690,8 @@ def fetch(coord, *, out_dir, model: Sersic | None = None,
               f"threshold -- this job returns PSF photometry regardless of "
               f"the Sersic parameters (a psf-tag table of the same window "
               f"would be identical)")
-    payload = config_payload(model, bkg_region_size, mjd_range)
-    tag = extraction_tag(model, bkg_region_size, mjd_range)
+    payload = config_payload(model, bkg_region_size, mjd_range, use_deep)
+    tag = extraction_tag(model, bkg_region_size, mjd_range, use_deep)
 
     existing = _matching_existing_table(spherex_dir, payload, tag)
     if existing is not None:
@@ -1679,7 +1741,8 @@ def fetch(coord, *, out_dir, model: Sersic | None = None,
         df = fetch_spectrophotometry(
             float(coord.ra.deg), float(coord.dec.deg), model=model,
             bkg_region_size=bkg_region_size, mjd_range=mjd_range,
-            out_csv=str(out_csv), poll=poll, timeout=timeout)
+            out_csv=str(out_csv), poll=poll, timeout=timeout,
+            use_deep=use_deep)
     except Exception as e:
         print(f"  [spherex] fetch failed: {type(e).__name__}: {e}")
         print(f"  [spherex] {MANUAL_RECIPE}")
@@ -1701,6 +1764,7 @@ def fetch(coord, *, out_dir, model: Sersic | None = None,
                       else {})}),
         "bkg_region_size_px": int(round(float(bkg_region_size))),
         "mjd_range": list(mjd_range) if mjd_range else None,
+        "use_deep": bool(use_deep),
         "service": UWS_BASE,
         "n_rows": len(df),
         "columns": list(df.columns),
@@ -1772,7 +1836,9 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
                 poll: float = 5, timeout: float = 10800,
                 tol_arcsec: float = 1.0,
                 queue_timeout: float = QUEUE_TIMEOUT,
-                on_job_url=None) -> ProviderResult:
+                on_job_url=None,
+                max_sources: int = GROUP_SOURCES_MAX,
+                use_deep: bool = False) -> ProviderResult:
     """Run ONE joint extraction and write each science member its own table.
 
     The tool returns every member in a single table; sedphot splits it
@@ -1814,6 +1880,11 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
         [default: QUEUE_TIMEOUT]
     on_job_url : callable, optional
         Called with the UWS job URL as soon as it exists.
+    max_sources : int
+        Largest group this job may upload. [default: GROUP_SOURCES_MAX]
+    use_deep : bool
+        Include the deep-field images; part of the extraction identity.
+        [default: False]
 
     Returns
     -------
@@ -1842,8 +1913,8 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
         return ProviderResult(provider='spherex', status=STATUS_ERROR,
                               message=message)
 
-    payload = group_config_payload(sources, bkg_region_size, mjd_range)
-    tag = group_extraction_tag(sources, bkg_region_size, mjd_range)
+    payload = group_config_payload(sources, bkg_region_size, mjd_range, use_deep)
+    tag = group_extraction_tag(sources, bkg_region_size, mjd_range, use_deep)
     complete, missing = group_is_complete(sources, payload, tag)
     if complete:
         print(f"  [spherex] group {group_id} extraction {tag} already on disk")
@@ -1867,7 +1938,8 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
         blocks, joint, echo = fetch_group_spectrophotometry(
             sources, bkg_region_size=bkg_region_size, mjd_range=mjd_range,
             poll=poll, timeout=timeout, tol_arcsec=tol_arcsec,
-            queue_timeout=queue_timeout, on_job_url=on_job_url)
+            queue_timeout=queue_timeout, on_job_url=on_job_url,
+            max_sources=max_sources, use_deep=use_deep)
     except Exception as e:
         print(f"  [spherex] group {group_id} fetch failed: "
               f"{type(e).__name__}: {e}")
@@ -1919,6 +1991,7 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
                       "members": [_member_record(s) for s in sources]},
             "bkg_region_size_px": int(round(float(bkg_region_size))),
             "mjd_range": list(mjd_range) if mjd_range else None,
+            "use_deep": bool(use_deep),
             "service": UWS_BASE,
             "n_rows": len(block),
             "columns": list(block.columns),
@@ -1940,6 +2013,7 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
                           "members": [_member_record(s) for s in sources]},
                 "bkg_region_size_px": int(round(float(bkg_region_size))),
                 "mjd_range": list(mjd_range) if mjd_range else None,
+                "use_deep": bool(use_deep),
                 "service": UWS_BASE,
                 "n_rows": len(joint),
                 "columns": list(joint.columns),

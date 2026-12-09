@@ -319,8 +319,10 @@ def test_check_shape_names_every_stated_bound():
 # ------------------------------------
 # fetch_group products
 # ------------------------------------
-def _fake_job(monkeypatch, sources, n_visits=3):
+def _fake_job(monkeypatch, sources, n_visits=3, seen=None):
     def fake(srcs, **kwargs):
+        if seen is not None:
+            seen.append(kwargs)
         frame = _votable_to_flat(
             _votable([_row(i + 1, s, n_visits) for i, s in enumerate(srcs)]))
         blocks, complaints = split_group_table(frame, srcs)
@@ -491,3 +493,47 @@ def test_a_job_that_runs_too_long_still_times_out(monkeypatch):
     with pytest.raises(TimeoutError, match="still 'EXECUTING'"):
         spherex_mod._wait(_phases(["EXECUTING"]), interval=1, timeout=1800,
                           queue_timeout=36000)
+
+
+# ------------------------------------
+# Job size and deep-field images
+# ------------------------------------
+def test_group_request_states_the_job_size():
+    request = build_group_request("srv/file.csv", sersic=True, max_rows=30)
+    assert request["uploadRowsMax"] == 30
+
+
+def test_upload_frame_honors_a_raised_limit():
+    sources = [_source(f"s{i}", 217.0 + 0.01 * i, 57.0)
+               for i in range(GROUP_SOURCES_MAX + 5)]
+    frame = build_upload_frame(sources, max_sources=GROUP_SOURCES_MAX + 10)
+    assert len(frame) == GROUP_SOURCES_MAX + 5
+    with pytest.raises(ValueError, match="limit"):
+        build_upload_frame(sources)
+
+
+def test_deep_images_only_on_request():
+    single = spherex_mod.build_server_request(217.0, 57.0, model=SHAPE)
+    assert "useDeep" not in single
+    assert spherex_mod.build_server_request(
+        217.0, 57.0, model=SHAPE, use_deep=True)["useDeep"] == "true"
+    assert "useDeep" not in build_group_request("f", sersic=True)
+    assert build_group_request("f", sersic=True,
+                               use_deep=True)["useDeep"] == "true"
+
+
+def test_a_deep_group_is_its_own_extraction(tmp_path, monkeypatch):
+    sources = _pair(tmp_path)
+    seen = []
+    _fake_job(monkeypatch, sources, seen=seen)
+    plain = fetch_group(sources, group_id="g001", mjd_range=MJD)
+    deep = fetch_group(sources, group_id="g001", mjd_range=MJD,
+                       use_deep=True, max_sources=40)
+    assert seen[-1]["use_deep"] is True and seen[-1]["max_sources"] == 40
+    assert deep.meta["tag"] != plain.meta["tag"]
+    sidecar = json.loads(
+        (tmp_path / "a" / "Photometry" / "SPHEREx"
+         / f"table_photometry.{deep.meta['tag']}.provenance.json").read_text())
+    assert sidecar["use_deep"] is True
+    assert _sidecar_payload(sidecar) == group_config_payload(
+        sources, 15, MJD, use_deep=True)
