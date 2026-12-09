@@ -109,6 +109,10 @@ _PENDING = {"PENDING", "QUEUED", "EXECUTING", "RUN", "UNKNOWN", "HELD", "SUSPEND
 # depth of someone else's queue abandons work that would have run.
 _QUEUED = {"PENDING", "QUEUED", "HELD", "SUSPENDED"}
 
+# Firefly phases that end a job. One that ends this way before exposing a
+# UWS jobUrl never started an extraction: Firefly refused or lost it.
+_FIREFLY_FAILED = {"ERROR", "ABORTED"}
+
 # Default ceiling on time spent waiting to start. Generous, because the
 # service is documented to run two jobs at a time and queue the rest --
 # so a deep queue is normal operation, not a fault.
@@ -736,6 +740,27 @@ def firefly_status(session, firefly_job_id):
             payload)
 
 
+def firefly_error_detail(session, firefly_job_id):
+    """Firefly's own explanation for a job it failed, or None.
+
+    A job Firefly fails before it starts an extraction (one refused at
+    creation, for example) has no UWS job, so the reason exists only in
+    Firefly's job record, as errorSummary.message. Firefly keeps that
+    record per session: ask with the session that submitted the job.
+    """
+    try:
+        _phase, _url, payload = firefly_status(session, firefly_job_id)
+    except (requests.RequestException, ValueError):
+        return None
+    summary = (payload or {}).get("errorSummary") or {}
+    message = " ".join(str(summary.get("message") or "").split())[:1000]
+    return message or None
+
+
+def _firefly_failed(phase):
+    return bool(phase) and phase.upper() in _FIREFLY_FAILED
+
+
 # ------------------------------------
 # UWS retrieval (open by id)
 # ------------------------------------
@@ -1168,15 +1193,20 @@ def _await_result(session, fjob, uws_url, *, poll, timeout, log,
     failure reporting and the download are one implementation.
     """
     # The UWS jobUrl appears while Firefly is still EXECUTING -- key the
-    # wait off the URL, not the phase.
+    # wait off the URL, not the phase. A job Firefly fails first never gets
+    # a URL, so its failure ends the wait as well.
     if not uws_url:
-        _phase, uws_url = _wait(
+        phase, uws_url = _wait(
             lambda: firefly_status(session, fjob)[:2],
             interval=poll, timeout=timeout, queue_timeout=queue_timeout,
             on_update=lambda p, _u: log("firefly", p),
-            done=lambda _p, url: bool(url))
-    if not uws_url:
-        raise RuntimeError("Firefly never exposed a UWS jobUrl")
+            done=lambda p, url: bool(url) or _firefly_failed(p))
+        if not uws_url:
+            detail = firefly_error_detail(session, fjob)
+            raise RuntimeError(
+                f"Firefly job {fjob} ended in phase {phase} before an "
+                f"extraction started"
+                + (f" -- service says: {detail}" if detail else ""))
     log("UWS job", uws_url)
     if on_job_url is not None:
         # Handed out before the wait, so a caller can record it and poll

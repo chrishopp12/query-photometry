@@ -496,6 +496,54 @@ def test_a_job_that_runs_too_long_still_times_out(monkeypatch):
 
 
 # ------------------------------------
+# A job Firefly fails before it starts
+# ------------------------------------
+class _FireflyReply:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+class _FireflySession:
+    """Answers every Firefly status request with one payload."""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def get(self, url, timeout=None):
+        return _FireflyReply(self.payload)
+
+
+REFUSED_JOB = {"jobId": "J", "phase": "ERROR",
+               "errorSummary": {"message": "Job creation failed: Stream consumed",
+                                "type": "fatal"}}
+
+
+def test_a_job_firefly_refuses_fails_at_once(monkeypatch):
+    # A job refused at creation never gets a UWS URL. Waiting for one
+    # would hold a worker for the whole run budget on a job that will
+    # never start.
+    clock = [0.0]
+    monkeypatch.setattr(spherex_mod.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(spherex_mod.time, 'sleep',
+                        lambda s: clock.__setitem__(0, clock[0] + 600))
+    with pytest.raises(RuntimeError, match="Stream consumed"):
+        spherex_mod._await_result(_FireflySession(REFUSED_JOB), "J", None,
+                                  poll=5, timeout=43200, log=lambda *a: None)
+    assert clock[0] == 0.0
+
+
+def test_firefly_error_detail_is_none_without_a_summary():
+    running = _FireflySession({"jobId": "J", "phase": "EXECUTING"})
+    assert spherex_mod.firefly_error_detail(running, "J") is None
+
+
+# ------------------------------------
 # Job size and deep-field images
 # ------------------------------------
 def test_group_request_states_the_job_size():
