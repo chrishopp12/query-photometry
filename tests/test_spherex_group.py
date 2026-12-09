@@ -1,4 +1,5 @@
 """Joint SPHEREx extractions: the upload, the split, and group identity."""
+import dataclasses
 import json
 
 import pandas as pd
@@ -420,6 +421,28 @@ def test_a_disagreeing_shape_echo_writes_no_product(tmp_path, monkeypatch):
     assert not quarantined[0].with_suffix(".provenance.json").exists()
 
 
+def test_an_unsplittable_result_is_kept_not_discarded(tmp_path, monkeypatch):
+    # Two members within the match radius cannot be told apart in the
+    # result. The job has already run, so its table is kept for
+    # diagnosis, but nothing is written under a product's name.
+    a, b = _pair(tmp_path)
+    b = dataclasses.replace(b, ra_deg=a.ra_deg + 0.5 / 3600, dec_deg=a.dec_deg)
+    frame = _votable_to_flat(_votable([_row(1, a, 3), _row(2, b, 3)]))
+    monkeypatch.setattr(spherex_mod, 'submit_firefly_group',
+                        lambda *args, **kwargs: ("J", "https://uws/J"))
+    monkeypatch.setattr(spherex_mod, '_await_result',
+                        lambda *args, **kwargs: frame)
+
+    result = fetch_group([a, b], group_id="g001",
+                         group_dir=tmp_path / "groups")
+    assert result.status == STATUS_ERROR
+    assert "cannot be told apart" in result.message
+    assert not list(tmp_path.rglob("table_photometry.*.csv"))
+    quarantined = list((tmp_path / "groups").glob("*.unverified.csv"))
+    assert len(quarantined) == 1
+    assert len(pd.read_csv(quarantined[0])) == len(frame)
+
+
 def test_an_unvouched_table_is_refused_not_overwritten(tmp_path, monkeypatch):
     sources = _pair(tmp_path)
     _fake_job(monkeypatch, sources)
@@ -493,6 +516,54 @@ def test_a_job_that_runs_too_long_still_times_out(monkeypatch):
     with pytest.raises(TimeoutError, match="still 'EXECUTING'"):
         spherex_mod._wait(_phases(["EXECUTING"]), interval=1, timeout=1800,
                           queue_timeout=36000)
+
+
+# ------------------------------------
+# A job Firefly fails before it starts
+# ------------------------------------
+class _FireflyReply:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+class _FireflySession:
+    """Answers every Firefly status request with one payload."""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def get(self, url, timeout=None):
+        return _FireflyReply(self.payload)
+
+
+REFUSED_JOB = {"jobId": "J", "phase": "ERROR",
+               "errorSummary": {"message": "Job creation failed: Stream consumed",
+                                "type": "fatal"}}
+
+
+def test_a_job_firefly_refuses_fails_at_once(monkeypatch):
+    # A job refused at creation never gets a UWS URL. Waiting for one
+    # would hold a worker for the whole run budget on a job that will
+    # never start.
+    clock = [0.0]
+    monkeypatch.setattr(spherex_mod.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(spherex_mod.time, 'sleep',
+                        lambda s: clock.__setitem__(0, clock[0] + 600))
+    with pytest.raises(RuntimeError, match="Stream consumed"):
+        spherex_mod._await_result(_FireflySession(REFUSED_JOB), "J", None,
+                                  poll=5, timeout=43200, log=lambda *a: None)
+    assert clock[0] == 0.0
+
+
+def test_firefly_error_detail_is_none_without_a_summary():
+    running = _FireflySession({"jobId": "J", "phase": "EXECUTING"})
+    assert spherex_mod.firefly_error_detail(running, "J") is None
 
 
 # ------------------------------------

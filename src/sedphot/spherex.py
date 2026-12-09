@@ -109,6 +109,10 @@ _PENDING = {"PENDING", "QUEUED", "EXECUTING", "RUN", "UNKNOWN", "HELD", "SUSPEND
 # depth of someone else's queue abandons work that would have run.
 _QUEUED = {"PENDING", "QUEUED", "HELD", "SUSPENDED"}
 
+# Firefly phases that end a job. One that ends this way before exposing a
+# UWS jobUrl never started an extraction: Firefly refused or lost it.
+_FIREFLY_FAILED = {"ERROR", "ABORTED"}
+
 # Default ceiling on time spent waiting to start. Generous, because the
 # service is documented to run two jobs at a time and queue the rest --
 # so a deep queue is normal operation, not a fault.
@@ -129,6 +133,8 @@ SPHEREX_REFF_MAX = 20.0            # arcsec; the tool's stated upper bound
 # silent truncation rather than a refusal. IRSA's web page always sends
 # 20. The service reads as many rows as the request states, so a caller
 # may set a larger limit; the request then states the job's exact size.
+# The tool refuses a job of 1,000 or more sources when Firefly creates it
+# (999 accepted, 2026-12-09).
 GROUP_SOURCES_MAX = 20
 
 # Firefly ServerRequest keys. A single-position request carries the
@@ -736,6 +742,27 @@ def firefly_status(session, firefly_job_id):
             payload)
 
 
+def firefly_error_detail(session, firefly_job_id):
+    """Firefly's own explanation for a job it failed, or None.
+
+    A job Firefly fails before it starts an extraction (one refused at
+    creation, for example) has no UWS job, so the reason exists only in
+    Firefly's job record, as errorSummary.message. Firefly keeps that
+    record per session: ask with the session that submitted the job.
+    """
+    try:
+        _phase, _url, payload = firefly_status(session, firefly_job_id)
+    except (requests.RequestException, ValueError):
+        return None
+    summary = (payload or {}).get("errorSummary") or {}
+    message = " ".join(str(summary.get("message") or "").split())[:1000]
+    return message or None
+
+
+def _firefly_failed(phase):
+    return bool(phase) and phase.upper() in _FIREFLY_FAILED
+
+
 # ------------------------------------
 # UWS retrieval (open by id)
 # ------------------------------------
@@ -948,6 +975,18 @@ def verify_group_shapes(block, source, *, rtol=1e-3) -> list[str]:
                 f"requested {attr}={want:g}"
                 + (f" (ratio {got / want:.4g})" if want else ""))
     return complaints
+
+
+class UnsplitResultError(RuntimeError):
+    """A finished joint job whose rows cannot be assigned to its members.
+
+    Carries the downloaded table, so the caller can keep a job's worth of
+    compute for diagnosis instead of discarding it.
+    """
+
+    def __init__(self, message, frame):
+        super().__init__(message)
+        self.frame = frame
 
 
 def split_group_table(frame, sources, *, tol_arcsec=1.0):
@@ -1168,15 +1207,20 @@ def _await_result(session, fjob, uws_url, *, poll, timeout, log,
     failure reporting and the download are one implementation.
     """
     # The UWS jobUrl appears while Firefly is still EXECUTING -- key the
-    # wait off the URL, not the phase.
+    # wait off the URL, not the phase. A job Firefly fails first never gets
+    # a URL, so its failure ends the wait as well.
     if not uws_url:
-        _phase, uws_url = _wait(
+        phase, uws_url = _wait(
             lambda: firefly_status(session, fjob)[:2],
             interval=poll, timeout=timeout, queue_timeout=queue_timeout,
             on_update=lambda p, _u: log("firefly", p),
-            done=lambda _p, url: bool(url))
-    if not uws_url:
-        raise RuntimeError("Firefly never exposed a UWS jobUrl")
+            done=lambda p, url: bool(url) or _firefly_failed(p))
+        if not uws_url:
+            detail = firefly_error_detail(session, fjob)
+            raise RuntimeError(
+                f"Firefly job {fjob} ended in phase {phase} before an "
+                f"extraction started"
+                + (f" -- service says: {detail}" if detail else ""))
     log("UWS job", uws_url)
     if on_job_url is not None:
         # Handed out before the wait, so a caller can record it and poll
@@ -1280,8 +1324,11 @@ def fetch_group_spectrophotometry(sources, bkg_region_size=15,
     frame = _await_result(session, fjob, uws_url, poll=poll, timeout=timeout,
                           log=log, on_job_url=on_job_url,
                           queue_timeout=queue_timeout)
-    blocks, complaints = split_group_table(frame, sources,
-                                           tol_arcsec=tol_arcsec)
+    try:
+        blocks, complaints = split_group_table(frame, sources,
+                                               tol_arcsec=tol_arcsec)
+    except RuntimeError as e:
+        raise UnsplitResultError(str(e), frame) from e
     log(f"split into {len(blocks)} source table(s): "
         + ", ".join(f"{k} ({len(v)} rows)" for k, v in blocks.items()))
     return blocks, frame, complaints
@@ -1943,9 +1990,18 @@ def fetch_group(sources: list[GroupSource], *, group_id: str,
     except Exception as e:
         print(f"  [spherex] group {group_id} fetch failed: "
               f"{type(e).__name__}: {e}")
+        kept = ""
+        if isinstance(e, UnsplitResultError) and group_dir is not None:
+            # The job ran; its table is kept, but not under a product's name
+            quarantine = (Path(group_dir)
+                          / f"joint_photometry.{tag}.unverified.csv")
+            e.frame.to_csv(quarantine, index=False)
+            kept = (f"; raw table kept for diagnosis (no sidecar, not a "
+                    f"product): {quarantine}")
+            print(f"  [spherex] {kept[2:]}")
         print(f"  [spherex] {MANUAL_RECIPE}")
         return ProviderResult(provider='spherex', status=STATUS_ERROR,
-                              message=f"{type(e).__name__}: {e}; "
+                              message=f"{type(e).__name__}: {e}{kept}; "
                                       f"{MANUAL_RECIPE}")
 
     if echo:
