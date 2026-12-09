@@ -106,6 +106,7 @@ from .pipeline import (run_all, run_catalogs, run_measure, run_overlay,
 from .resolve import resolve_target
 from .results import STATUS_OK
 from .schedule import DEFAULT_LINK_MARGIN_AS
+from .spherex import GROUP_SOURCES_MAX
 
 
 # ------------------------------------
@@ -290,6 +291,7 @@ def _cmd_spherex(args: argparse.Namespace) -> None:
         timeout=args.timeout,
         legacy_dr=args.legacy_dr,
         target_name=args.name,
+        use_deep=args.use_deep,
     )
     if result.status != STATUS_OK:
         sys.exit(1)
@@ -312,6 +314,9 @@ def _cmd_spherex_plan(args: argparse.Namespace) -> None:
         legacy_dr=args.legacy_dr,
         cutout_arcsec=args.cutout_size,
         description=args.description,
+        companion_radius_as=args.companion_radius,
+        max_sources=args.max_sources,
+        use_deep=args.use_deep,
     )
     if args.data_root:
         config['data_root'] = args.data_root
@@ -696,7 +701,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_spherex.add_argument('--sersic-seeing', type=float, default=None,
                            help="PSF FWHM (arcsec) of the shape-fit band")
     p_spherex.add_argument('--bkg-size', type=float, default=15.0,
-                           help="Background estimation region, pixels [default: 15]")
+                           help="Background estimation region, pixels; the "
+                                "current tool ignores it [default: 15]")
     p_spherex.add_argument('--mjd-range', nargs=2, type=float, default=None,
                            metavar=('MJD_START', 'MJD_END'),
                            help="Restrict to visits in this MJD window (the IRSA "
@@ -711,6 +717,10 @@ def build_parser() -> argparse.ArgumentParser:
                            choices=('dr10', 'dr9'),
                            help="Legacy Surveys data release for a shape-fit "
                                 f"image [default: {LEGACY_DR_DEFAULT}]")
+    p_spherex.add_argument('--use-deep', action='store_true',
+                           help="Include the deep-field images (jobs near the "
+                                "ecliptic poles take far longer); part of the "
+                                "extraction identity")
     p_spherex.set_defaults(func=_cmd_spherex)
 
     p_sxplan = subparsers.add_parser(
@@ -753,7 +763,8 @@ def build_parser() -> argparse.ArgumentParser:
                                f"[default: {DEFAULT_COMPANION_BAND}]")
     p_sxplan.add_argument('--bkg-size', type=float, default=15.0,
                           help="Background estimation region, pixels, recorded "
-                               "in the config defaults [default: 15]")
+                               "in the config defaults; the current tool "
+                               "ignores it [default: 15]")
     p_sxplan.add_argument('--mjd-range', nargs=2, type=float, default=None,
                           metavar=('MJD_START', 'MJD_END'),
                           help="Visit window recorded in the config defaults")
@@ -766,6 +777,20 @@ def build_parser() -> argparse.ArgumentParser:
                                f"[default: {LEGACY_DR_DEFAULT}]")
     p_sxplan.add_argument('--description', type=str, default=None,
                           help="Free text recorded in the config")
+    p_sxplan.add_argument('--companion-radius', type=float, default=None,
+                          help="Seat neighbors within this of a target. The "
+                               "tool fits each source in an 11x11-pixel window, "
+                               "so neighbors up to about 60\" away share it; it "
+                               "must fit inside --cutout-size "
+                               "[default: --blend-radius]")
+    p_sxplan.add_argument('--max-sources', type=int, default=GROUP_SOURCES_MAX,
+                          help="Largest job, targets and neighbors together, "
+                               "recorded in the config defaults. IRSA's web page "
+                               "sends 20; the service reads as many rows as a "
+                               f"job states [default: {GROUP_SOURCES_MAX}]")
+    p_sxplan.add_argument('--use-deep', action='store_true',
+                          help="Include the deep-field images in every job, "
+                               "recorded in the config defaults")
     p_sxplan.set_defaults(func=_cmd_spherex_plan)
 
     p_sxbatch = subparsers.add_parser(

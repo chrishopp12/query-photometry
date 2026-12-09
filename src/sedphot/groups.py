@@ -105,7 +105,7 @@ POINT_LIKE_REFF_AS = 0.5
 MODELS = ("psf", "sersic")
 
 DEFAULT_KEYS = ("model", "bkg_size", "mjd_range", "poll", "timeout",
-                "queue_timeout", "tol_arcsec")
+                "queue_timeout", "tol_arcsec", "max_sources", "use_deep")
 CONFIG_KEYS = ("schema_version", "description", "data_root", "group_dir",
                "defaults", "groups", "planning_notes", "path")
 CONFIG_REQUIRED = ("schema_version", "groups")
@@ -207,9 +207,19 @@ def load_config(path: str | Path) -> dict:
     defaults.setdefault("timeout", 10800.0)
     defaults.setdefault("queue_timeout", QUEUE_TIMEOUT)
     defaults.setdefault("tol_arcsec", 1.0)
+    defaults.setdefault("max_sources", GROUP_SOURCES_MAX)
+    defaults.setdefault("use_deep", False)
     if defaults["model"] not in MODELS:
         raise ValueError(f"{path}.defaults.model: {defaults['model']!r} is "
                          f"not one of {list(MODELS)}")
+    max_sources = defaults["max_sources"]
+    if (isinstance(max_sources, bool) or not isinstance(max_sources, int)
+            or max_sources < 1):
+        raise ValueError(f"{path}.defaults.max_sources: {max_sources!r} is not "
+                         f"a positive integer")
+    if not isinstance(defaults["use_deep"], bool):
+        raise ValueError(f"{path}.defaults.use_deep: {defaults['use_deep']!r} "
+                         f"is not true or false")
     config["defaults"] = defaults
 
     groups = config["groups"]
@@ -252,11 +262,11 @@ def sources_for(group: dict, config: dict) -> list[GroupSource]:
     if not isinstance(members, list) or not members:
         raise ValueError(f"group {group.get('id')!r}: members must be a "
                          f"non-empty list")
-    if len(members) > GROUP_SOURCES_MAX:
+    max_sources = config["defaults"].get("max_sources", GROUP_SOURCES_MAX)
+    if len(members) > max_sources:
         raise ValueError(
             f"group {group.get('id')!r}: {len(members)} members exceeds the "
-            f"tool's {GROUP_SOURCES_MAX} per job; the extra rows would be "
-            f"dropped without an error")
+            f"config's {max_sources} per job (defaults.max_sources)")
 
     sources = []
     for raw in members:
@@ -368,8 +378,11 @@ def plan_groups(
         companions: bool = True,
         companion_flux_ratio: float = DEFAULT_COMPANION_FLUX_RATIO,
         companion_band: str = DEFAULT_COMPANION_BAND,
+        companion_radius_as: float | None = None,
         mjd_range: list[float] | None = None,
         bkg_size: float = 15.0,
+        max_sources: int = GROUP_SOURCES_MAX,
+        use_deep: bool = False,
         legacy_dr: str = LEGACY_DR_DEFAULT,
         cutout_arcsec: float = 120.0,
         description: str | None = None,
@@ -404,10 +417,22 @@ def plan_groups(
         Band of that comparison: 'r', or 'W1', which lies inside SPHEREx's
         wavelength range. A W1 plan needs scene catalogs that carry
         flux_w1. [default: 'r']
+    companion_radius_as : float, optional
+        How far from a science member a neighbor may sit and still be
+        seated. The tool fits each source in an 11x11-pixel window, so a
+        neighbor up to about 60" away can share it; the radius must fit
+        inside the scene cutout. [default: blend_radius_as]
     mjd_range : list of float, optional
         Visit window recorded in the config's defaults.
     bkg_size : float
         Background region, pixels, recorded in the defaults. [default: 15]
+    max_sources : int
+        Largest job, science and ancillary members together, recorded in
+        the defaults; companions beyond it are dropped and reported.
+        [default: GROUP_SOURCES_MAX]
+    use_deep : bool
+        Include the deep-field images, recorded in the defaults.
+        [default: False]
     legacy_dr : str
         Data release for the scene catalogs. [default: LEGACY_DR_DEFAULT]
     cutout_arcsec : float
@@ -429,6 +454,11 @@ def plan_groups(
     if companion_band not in COMPANION_BAND_COLUMNS:
         raise ValueError(f"companion band {companion_band!r} is not one of "
                          f"{list(COMPANION_BAND_COLUMNS)}")
+    if companion_radius_as is None:
+        companion_radius_as = blend_radius_as
+    if companion_radius_as > cutout_arcsec / 2.0:
+        raise ValueError(f"companion radius {companion_radius_as:g}\" reaches past the "
+                         f"{cutout_arcsec:g}\" scene cutout; plan with a larger cutout")
     coords = SkyCoord([t["ra_deg"] for t in targets] * u.deg,
                       [t["dec_deg"] for t in targets] * u.deg)
     clusters = link_groups(coords, blend_radius_as)
@@ -463,14 +493,15 @@ def plan_groups(
 
         if companions and model == "sersic" and seated:
             extra, dropped = _companions_for(
-                seated, members, blend_radius_as=blend_radius_as,
+                seated, members, radius_as=companion_radius_as,
                 flux_ratio=companion_flux_ratio,
-                flux_col=COMPANION_BAND_COLUMNS[companion_band])
+                flux_col=COMPANION_BAND_COLUMNS[companion_band],
+                max_sources=max_sources)
             members.extend(extra)
             if dropped:
                 notes.append(f"{group_id}: {dropped} companion(s) above the "
                              f"flux floor did not fit in the "
-                             f"{GROUP_SOURCES_MAX}-seat job and were dropped")
+                             f"{max_sources}-seat job and were dropped")
                 progress(f"  NOTE {group_id}: dropped {dropped} companion(s) "
                          f"at the seat cap")
         groups.append({"id": group_id, "members": members})
@@ -479,15 +510,22 @@ def plan_groups(
 
     rule = f"Joint SPHEREx extractions, {blend_radius_as:g}\" linking, {model} model"
     if companions and model == "sersic":
-        rule += (f", neighbors at {companion_flux_ratio:g} or more of the "
+        reach = (f" within {companion_radius_as:g}\""
+                 if companion_radius_as != blend_radius_as else "")
+        rule += (f", neighbors{reach} at {companion_flux_ratio:g} or more of the "
                  f"target's {companion_band} flux")
+    defaults = {"model": model, "bkg_size": bkg_size,
+                "mjd_range": list(mjd_range) if mjd_range else None}
+    if max_sources != GROUP_SOURCES_MAX:
+        defaults["max_sources"] = max_sources
+    if use_deep:
+        defaults["use_deep"] = True
     config = {
         "schema_version": 1,
         "description": description or rule,
         "data_root": ".",
         "group_dir": "spherex_groups",
-        "defaults": {"model": model, "bkg_size": bkg_size,
-                     "mjd_range": list(mjd_range) if mjd_range else None},
+        "defaults": defaults,
         "groups": groups,
     }
     if notes:
@@ -527,13 +565,16 @@ def _companions_for(
         seated: list[tuple],
         members: list[dict],
         *,
-        blend_radius_as: float,
+        radius_as: float,
         flux_ratio: float,
         flux_col: str,
+        max_sources: int = GROUP_SOURCES_MAX,
 ) -> tuple[list[dict], int]:
     """Catalog neighbors worth a seat, brightest in flux_col first.
 
-    A neighbor already seated as a science member is skipped: the point
+    A neighbor qualifies when it lies within radius_as of a science
+    member and its flux is at least flux_ratio of that member's. A
+    neighbor already seated as a science member is skipped: the point
     is to seat light that nothing else accounts for.
     """
     claimed = SkyCoord([m["ra_deg"] for m in members] * u.deg,
@@ -553,7 +594,7 @@ def _companions_for(
         own = _row_flux(catalog.iloc[int(np.argmin(separations))], flux_col)
         floor = abs(own) * flux_ratio
         for i in range(len(catalog)):
-            if separations[i] > blend_radius_as:
+            if separations[i] > radius_as:
                 continue
             row = catalog.iloc[i]
             flux = _row_flux(row, flux_col)
@@ -580,7 +621,7 @@ def _companions_for(
             }
 
     ranked = sorted(candidates.values(), key=lambda c: -c["_flux"])
-    seats = GROUP_SOURCES_MAX - len(members)
+    seats = max_sources - len(members)
     taken = ranked[:max(seats, 0)]
     for candidate in taken:
         candidate.pop("_flux")
@@ -695,7 +736,9 @@ def _run_group(group: dict, config: dict, *, router: _ThreadStdout,
             poll=defaults["poll"], timeout=defaults["timeout"],
             queue_timeout=defaults["queue_timeout"],
             tol_arcsec=defaults["tol_arcsec"],
-            on_job_url=job_url.append)
+            on_job_url=job_url.append,
+            max_sources=defaults.get("max_sources", GROUP_SOURCES_MAX),
+            use_deep=defaults.get("use_deep", False))
 
     started = time.monotonic()
     try:
@@ -794,8 +837,9 @@ def run_config(
         sources = sources_for(group, config)
         defaults = config["defaults"]
         mjd = tuple(defaults["mjd_range"]) if defaults["mjd_range"] else None
-        payload = group_config_payload(sources, defaults["bkg_size"], mjd)
-        tag = group_extraction_tag(sources, defaults["bkg_size"], mjd)
+        use_deep = defaults.get("use_deep", False)
+        payload = group_config_payload(sources, defaults["bkg_size"], mjd, use_deep)
+        tag = group_extraction_tag(sources, defaults["bkg_size"], mjd, use_deep)
         complete, missing = group_is_complete(sources, payload, tag)
         if resume and complete:
             rows.append({**{c: None for c in REPORT_COLUMNS},
