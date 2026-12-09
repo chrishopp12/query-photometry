@@ -149,7 +149,7 @@ The package carries a large private vocabulary. Read this before the deep sectio
 | Term | Meaning |
 |---|---|
 | **patches** | An optional per-galaxy `patches.json` beside the galaxy directory. Custom knowledge the blind catalog rules cannot supply. No file means pure catalog behavior. See [§6](#6-extension-points). |
-| **extraction / tag** | SPHEREx only. An **extraction** is one distinct configuration. For a single position that is the source model + background region + MJD window; for a **joint** extraction the whole membership is part of it too, because a joint fit divides the light between its members. Two tag families: `<model>-<hash6>` (`extraction_tag`) and `joint-<model>-<hash6>` (`group_extraction_tag`). The `joint-` token leads specifically so a glob written for solo tables (`table_photometry.sersic-*.csv`) cannot match a joint one — both coexist in a directory and a consumer selects deliberately. |
+| **extraction / tag** | SPHEREx only. An **extraction** is one distinct configuration. For a single position that is the source model + background region + MJD window (+ the deep-field images when used); for a **joint** extraction the whole membership is part of it too, because a joint fit divides the light between its members. Two tag families: `<model>-<hash6>` (`extraction_tag`) and `joint-<model>-<hash6>` (`group_extraction_tag`). The `joint-` token leads specifically so a glob written for solo tables (`table_photometry.sersic-*.csv`) cannot match a joint one — both coexist in a directory and a consumer selects deliberately. |
 | **HAP** | Hubble Advanced Products — the MAST pipeline producing single-visit drizzled mosaics, per-filter point/segment catalogs, and per-field color composites. The `hst` image provider, the `hst` catalog provider, and `overlay` all consume HAP products. |
 
 ### Joint SPHEREx extraction
@@ -157,11 +157,11 @@ The package carries a large private vocabulary. Read this before the deep sectio
 | Term | Owner | Meaning |
 |---|---|---|
 | **joint extraction** | `spherex.py`, `groups.py` | One IRSA job fitting several positions **simultaneously**, so the light of a blended pair is divided between them instead of attributed wholly to one. A SPHEREx pixel is ~6.2″, so this is the difference between a deblended flux and a contaminated one. |
-| **group** | `groups.py` | The set of sources in one joint job, at most `GROUP_SOURCES_MAX = 20`. The unit of planning, of execution, and of extraction identity. |
+| **group** | `groups.py` | The set of sources in one joint job, at most the config's `max_sources` (default `GROUP_SOURCES_MAX = 20`, the value IRSA's web page sends). The unit of planning, of execution, and of extraction identity. |
 | **science member** | `spherex.py` `ROLE_SCIENCE` | A member whose spectrum is a product in its own right. Its table lands in its own galaxy directory, in exactly the shape a single-position extraction produces — which is what keeps a joint extraction consumable by anything reading one table per galaxy. Needs an `out_dir`. |
 | **ancillary member** | `spherex.py` `ROLE_ANCILLARY` | A member present only to absorb light that would otherwise land on a science member. Its spectrum is archived with the group, never in a galaxy directory; with no `group_dir` it is fit and then discarded, which is reported. |
 | **blend radius** | `groups.py` `DEFAULT_BLEND_RADIUS_AS` | 45″ (~7 SPHEREx pixels). Targets closer than this share a job. Linking is **transitive** (single-linkage): A near B near C is one group even when A and C are apart, because blending is transitive at the PSF scale. |
-| **companion** | `groups.py` `_companions_for` | A catalog neighbor that is not itself a target, seated as an ancillary member when its flux in the planner's companion band (r by default, or W1) is at least `DEFAULT_COMPANION_FLUX_RATIO` (0.1) of the science member's. Below that it cannot move the science flux past the noise and would cost one of twenty seats. |
+| **companion** | `groups.py` `_companions_for` | A catalog neighbor that is not itself a target, seated as an ancillary member when it lies within `companion_radius_as` (the blend radius by default) of a science member and its flux in the planner's companion band (r by default, or W1) is at least `DEFAULT_COMPANION_FLUX_RATIO` (0.1) of that member's. Below that it cannot move the science flux past the noise and would cost a seat. |
 | **queue budget** | `spherex.py` `QUEUE_TIMEOUT` | The bound on how long a job may wait to **start**, kept separate from `timeout`, the bound on how long it may **run**. A single wall-clock budget makes the client's patience depend on how many jobs the caller submitted, so the tail of a deep queue would be killed for the service being busy. |
 
 ### Scheduling a sweep
@@ -594,23 +594,24 @@ find_table(spherex_dir) -> Path | None
 # one position
 fetch(coord, *, out_dir, model=None, bkg_region_size=15, mjd_range=None,
       poll=5, timeout=10800, shape_origin=None, label=None,
-      target_name=None) -> ProviderResult
+      target_name=None, use_deep=False) -> ProviderResult
 fetch_spectrophotometry(ra, dec, model=None, ..., on_job_url=None,
                         queue_timeout=QUEUE_TIMEOUT) -> pd.DataFrame
-extraction_tag(model, bkg_region_size=15, mjd_range=None) -> str
-config_payload(model, bkg_region_size=15, mjd_range=None) -> dict
+extraction_tag(model, bkg_region_size=15, mjd_range=None, use_deep=False) -> str
+config_payload(model, bkg_region_size=15, mjd_range=None, use_deep=False) -> dict
 
 # several positions, fit jointly
-build_upload_frame(sources) -> pd.DataFrame
-build_group_request(server_file, *, sersic, ...) -> dict
+build_upload_frame(sources, *, max_sources=20) -> pd.DataFrame
+build_group_request(server_file, *, sersic, ..., max_rows=20, use_deep=False) -> dict
 upload_table(session, frame, ...) -> str
 submit_firefly_group(session, sources, ...) -> (job_id, uws_url)
 fetch_group_spectrophotometry(sources, ...) -> (blocks, frame, complaints)
 split_group_table(frame, sources, *, tol_arcsec=1.0) -> (blocks, complaints)
 verify_group_shapes(block, source, *, rtol=1e-3) -> list[str]
-fetch_group(sources, *, group_id, group_dir=None, ...) -> ProviderResult
-group_extraction_tag(sources, bkg_region_size=15, mjd_range=None) -> str
-group_config_payload(sources, bkg_region_size=15, mjd_range=None) -> dict
+fetch_group(sources, *, group_id, group_dir=None, ..., max_sources=20,
+            use_deep=False) -> ProviderResult
+group_extraction_tag(sources, bkg_region_size=15, mjd_range=None, use_deep=False) -> str
+group_config_payload(sources, bkg_region_size=15, mjd_range=None, use_deep=False) -> dict
 group_table_path(out_dir, tag) -> Path
 group_is_complete(sources, payload, tag) -> (bool, list[str])
 ```
@@ -628,12 +629,20 @@ would produce a plausible table of the wrong source model.
   reused **only** when the table's own provenance sidecar records that exact
   configuration — a filename is a claim, a sidecar is the evidence.
 - `config_payload` holds everything that changes what the tool computes (model
-  parameters, background region, MJD window) and nothing that does not (shape
+  parameters, background region, MJD window, and the deep-field images when used;
+  their absence leaves a tag unchanged) and nothing that does not (shape
   origin, fetch date), so the same numeric shape from two sources is one extraction.
   `group_config_payload` adds the **whole membership**, because a joint fit divides
   the light between its members: the same galaxy fit alone and fit beside a companion
   are two extractions that coexist, and neither is ever reused for the other. Role,
   output directory and label are excluded — they change nothing the tool computes.
+- The current tool ignores the background region: the same job at 9, 15 and 25
+  pixels returns identical tables. Each source is fit in an 11×11-pixel window (a
+  5×5-pixel cell on a fixed grid plus a 3-pixel frame) with a free constant
+  background, after an image-wide background is subtracted. The setting stays in
+  the request and the identity so existing tables keep their names. Only the
+  sources in the request are modeled; a bright source left out but inside a
+  member's window is partly absorbed into that window's background.
 - The tool treats any source with `reff < 1″` as a point source; `fetch` warns that
   the Sersic parameters are then cosmetic. A joint job exploits this deliberately: a
   point-like member of an elliptical job rides at a sub-threshold radius, since one
@@ -674,7 +683,8 @@ sources_for(group, config) -> list[GroupSource]
 link_groups(coords, radius_arcsec) -> list[list[int]]
 plan_groups(targets, *, blend_radius_as=45.0, model='sersic',
             companions=True, companion_flux_ratio=0.1,
-            companion_band='r', ...) -> dict
+            companion_band='r', companion_radius_as=None,
+            max_sources=20, use_deep=False, ...) -> dict
 write_config(config, path) -> (Path, Path)
 run_config(config, *, report_path, workers=1, resume=True,
            only=None, log_dir=None) -> dict
@@ -686,8 +696,10 @@ Constants: `DEFAULT_BLEND_RADIUS_AS = 45.0`, `DEFAULT_COMPANION_FLUX_RATIO = 0.1
 `DOCUMENTED_CONCURRENCY = 2`, `SCHEMA_VERSIONS = (1,)`.
 
 **Invariants.**
-- A group over `GROUP_SOURCES_MAX = 20` is refused here, because the tool keeps the
-  first 20 rows of an uploaded list and **drops the rest without an error**.
+- A group over the config's `max_sources` (default `GROUP_SOURCES_MAX = 20`) is
+  refused here, because the tool reads only the rows a request states
+  (`uploadRowsMax`, set to the job's size) and **drops the rest without an error**.
+  IRSA's web page sends 20; a 30-source job ran in the time of a single source.
 - `load_config` refuses an unknown key by name rather than ignoring it: a typo'd
   optional key silently takes a default, which for an extraction is a wrong
   measurement rather than a missing one. It also builds every `GroupSource` for
