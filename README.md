@@ -335,9 +335,13 @@ many rows of its uploaded list the tool reads, and the tool drops the rest
 *without an error*. IRSA's web page always sends 20, and so does sedphot
 unless the plan raises it (`--max-sources`, recorded as `defaults.max_sources`);
 a job then states its exact size, and a group over the config's limit is
-refused here. A 30-source job ran in the time of a single source, since a
+refused here. The tool itself refuses a job of 1,000 or more sources when it
+creates it (999 accepted, 1,000 refused, 2026-12-09), so keep the limit at
+999 or below. A 30-source job ran in the time of a single source, since a
 job's cost is mostly the images it reads; tell IRSA before running large jobs
-at scale. A job is
+at scale. Rows are assigned to members by position, within `tol_arcsec`
+(1 arcsec), so two members that close cannot be told apart in the result:
+fit such a pair as one source. A job is
 point-source or elliptical as a whole, so a point-like member of a Sersic job
 rides at a sub-threshold radius, which the tool reads as a point source. And
 the tool does not validate an uploaded shape at all: it attempts the fit and

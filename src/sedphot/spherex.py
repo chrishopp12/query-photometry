@@ -133,6 +133,8 @@ SPHEREX_REFF_MAX = 20.0            # arcsec; the tool's stated upper bound
 # silent truncation rather than a refusal. IRSA's web page always sends
 # 20. The service reads as many rows as the request states, so a caller
 # may set a larger limit; the request then states the job's exact size.
+# The tool refuses a job of 1,000 or more sources when Firefly creates it
+# (999 accepted, 2026-12-09).
 GROUP_SOURCES_MAX = 20
 
 # Firefly ServerRequest keys. A single-position request carries the

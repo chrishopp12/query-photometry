@@ -700,6 +700,14 @@ Constants: `DEFAULT_BLEND_RADIUS_AS = 45.0`, `DEFAULT_COMPANION_FLUX_RATIO = 0.1
   refused here, because the tool reads only the rows a request states
   (`uploadRowsMax`, set to the job's size) and **drops the rest without an error**.
   IRSA's web page sends 20; a 30-source job ran in the time of a single source.
+  The tool refuses a job of 1,000 or more sources when Firefly creates it
+  (phase ERROR, "Job creation failed: Stream consumed"; 999 accepted,
+  2026-12-09), and such a job fails at once instead of waiting out the
+  run budget.
+- Rows are assigned to members by position within `tol_arcsec`: two members
+  that close make the result ambiguous, and the split refuses it. The raw
+  table is then kept as `joint_photometry.<tag>.unverified.csv` (no sidecar,
+  not a product), because the job has already run.
 - `load_config` refuses an unknown key by name rather than ignoring it: a typo'd
   optional key silently takes a default, which for an extraction is a wrong
   measurement rather than a missing one. It also builds every `GroupSource` for
