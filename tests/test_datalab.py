@@ -27,6 +27,22 @@ VOTABLE_WITH_PLACEHOLDER_IDS = b"""<?xml version="1.0"?>
  </RESOURCE>
 </VOTABLE>"""
 
+# A TAP answer with a float32 column, as Data Lab sends the Tractor fluxes.
+VOTABLE_WITH_FLOAT32 = b"""<?xml version="1.0"?>
+<VOTABLE version="1.3" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">
+ <RESOURCE type="results">
+  <INFO name="QUERY_STATUS" value="OK"/>
+  <TABLE>
+   <FIELD name="flux_r" datatype="float"/>
+   <FIELD name="ra" datatype="double"/>
+   <DATA><TABLEDATA>
+    <TR><TD>0.1</TD><TD>150.0</TD></TR>
+    <TR><TD>12.345678</TD><TD>150.5</TD></TR>
+   </TABLEDATA></DATA>
+  </TABLE>
+ </RESOURCE>
+</VOTABLE>"""
+
 TAP_ERROR_DOCUMENT = b"""<?xml version="1.0"?>
 <VOTABLE version="1.3" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">
  <RESOURCE type="results">
@@ -107,6 +123,18 @@ def test_tap_names_columns_by_field_name(monkeypatch: pytest.MonkeyPatch) -> Non
                         lambda url, **kwargs: FakeResponse(200, VOTABLE_WITH_PLACEHOLDER_IDS))
     result_df = datalab._tap("SELECT ra, brickname FROM t")
     assert result_df.to_dict('list') == {'ra': [150.0], 'brickname': ['1500p020']}
+
+
+def test_tap_float32_columns_match_the_query_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A float32 column comes back as the float64 values the query service's CSV gives."""
+    monkeypatch.setattr(datalab.requests, 'post',
+                        lambda url, **kwargs: FakeResponse(200, VOTABLE_WITH_FLOAT32))
+    monkeypatch.setattr(datalab.requests, 'get',
+                        lambda url, **kwargs: FakeResponse(200, b"flux_r,ra\n0.1,150.0\n12.345678,150.5\n"))
+    tap_df = datalab._tap("SELECT flux_r, ra FROM t")
+    service_df = datalab._query_service("SELECT flux_r, ra FROM t")
+    assert tap_df['flux_r'].dtype == 'float64'
+    assert tap_df.to_dict('list') == service_df.to_dict('list')
 
 
 def test_tap_error_document_raises_with_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:

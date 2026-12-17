@@ -20,6 +20,8 @@ Notes:
     The query service answers in CSV; the TAP route asks for a VOTable,
     the format astroquery's TAP client reads. Either way the caller gets a
     DataFrame, and a query that matches nothing still carries its columns.
+    Float32 columns from TAP pass through the same text the query service
+    sends, so both routes give identical float64 values.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import re
 import warnings
 from io import BytesIO, StringIO
 
+import numpy as np
 import pandas as pd
 import requests
 from astropy.table import Table
@@ -123,7 +126,38 @@ def _tap(query: str) -> pd.DataFrame:
         status = re.search(r'<INFO[^>]*QUERY_STATUS[^>]*>(.*?)</INFO>', response.text, re.DOTALL)
         detail = status.group(1).strip() if status else response.text.strip()
         raise RuntimeError(f"no table in the TAP answer: {detail[:200]}") from err
-    result_df = result_table.to_pandas()
+    result_df = _float32_as_text(result_table.to_pandas())
+    return result_df
+
+
+def _float32_as_text(table_df: pd.DataFrame) -> pd.DataFrame:
+    """The frame with every float32 column read again from its shortest decimal text.
+
+    Parameters
+    ----------
+    table_df : pd.DataFrame
+        A table as the VOTable reader returns it.
+
+    Returns
+    -------
+    result_df : pd.DataFrame
+        The same table with each float32 column as the float64 values the
+        query service's CSV gives for it.
+
+    Notes
+    -----
+    The query service sends each float32 value as its shortest decimal text,
+    which pd.read_csv turns into the nearest float64. A VOTable keeps the
+    float32 itself, and widening it gives a different float64 (0.1 becomes
+    0.10000000149011612), which changes the sixth decimal of a bright
+    galaxy's flux in microjanskys. Writing those columns as text and reading
+    them back the same way gives both routes the same values.
+    """
+    float32 = [column for column in table_df.columns if table_df[column].dtype == np.float32]
+    if not float32:
+        return table_df
+    result_df = table_df.copy()
+    result_df[float32] = pd.read_csv(StringIO(table_df[float32].to_csv(index=False)))[float32].to_numpy()
     return result_df
 
 
