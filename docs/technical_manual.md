@@ -476,7 +476,10 @@ Every query sedphot sends to NOIRLab Data Lab goes through `run_query`: the Lega
 catalog, shape and scene lookups, the Gaia cone, and the brick lookups behind Legacy
 images. Two routes reach the same database: the query service that Data Lab's own
 client uses (`QUERY_SERVICE_URL`, answered in CSV), then the synchronous TAP endpoint
-(`TAP_SYNC_URL`, answered as a VOTable whose columns are read by field name). The
+(`TAP_SYNC_URL`, answered as a VOTable whose columns are read by field name). A
+VOTable keeps float32 columns, such as the Tractor fluxes, as float32; the TAP route
+reads them back through their shortest decimal text, the text the query service
+sends, so both routes give the same float64 values and the same written catalog. The
 routes are rotated with `try_services`, one attempt each per round, and each attempt
 is limited to `SERVICE_TIMEOUT_S` (60 s), so a route that hangs costs one bounded
 wait. A route that answers is final even with no rows: both routes read the same
@@ -1957,7 +1960,7 @@ Coverage by area:
 | Artifacts | `test_artifacts.py` |
 | Rendering primitives | `test_render.py` |
 | Scene catalogs — cache-first behavior, verified by a transport stand-in that **raises on any contact** | `test_scene_catalogs.py` |
-| Data Lab transport and Legacy catalog statuses — route order, an answer with no rows as final, TAP error documents, column names; an outage reported as an error | `test_datalab.py`, `test_legacy_catalog.py` |
+| Data Lab transport and Legacy catalog statuses — route order, an answer with no rows as final, TAP error documents, column names, float32 values matching the query service; an outage reported as an error | `test_datalab.py`, `test_legacy_catalog.py` |
 | Image providers — caching, CFHT stack selection and mosaicking, SDSS frame resolution | `test_image_cache.py`, `test_cfht_images.py`, `test_sdss_images.py` |
 | CLI — flag refusal, `run`/`measure` option parity, exit codes | `test_cli.py` |
 | Stage isolation and the SED dered warning | `test_run_stages.py` |
